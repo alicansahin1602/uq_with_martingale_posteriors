@@ -35,7 +35,6 @@ Set the API key required by the configured provider before running.
 
 import argparse
 import os.path as osp
-import uuid
 from datetime import datetime
 
 import mmengine
@@ -78,7 +77,7 @@ def parse_args():
                    help="Config file for the model to evaluate.")
     p.add_argument('--prompt-config', help='Optional YAML with a prompt_cfg block (sampling only).')
     p.add_argument('--overwrite', action='store_true',
-                   help='Allow replacing existing results in the legacy output directory.')
+                   help='Allow replacing existing results in the output directory.')
     p.add_argument("--work-dir", "-w", required=True,
                    help="Root directory for outputs.")
     p.add_argument("--seed", type=int, default=42)
@@ -125,16 +124,12 @@ def parse_args():
 # Output path
 # ---------------------------------------------------------------------------
 
-def _build_work_dir(root: str, cfg_path: str, method: str, prompt_strategy=None, run_id=None) -> str:
-    """Keep legacy paths; isolate new prompt configurations and repeated runs."""
+def _build_work_dir(root: str, cfg_path: str, method: str) -> str:
+    """Use the same flat output layout for every prompt strategy."""
     # 'configs/arc_c_qwen2_7b/lora_arc_c_qwen2_7b.yaml'
     # -> '<root>/arc_c_qwen2_7b/martingale_check'
     folder = osp.basename(osp.dirname(cfg_path))
-    base = osp.join(root, folder, "martingale_check", method)
-    if prompt_strategy is None or prompt_strategy.is_legacy:
-        return base
-    strategy_id = f"{prompt_strategy.config['history_format']}_{prompt_strategy.fingerprint}"
-    return osp.join(base, strategy_id, run_id or uuid.uuid4().hex)
+    return osp.join(root, folder, "martingale_check", method)
 
 # ---------------------------------------------------------------------------
 # Main
@@ -174,7 +169,7 @@ def main():
             cfg.train_cfg["per_device_eval_batch_size"] = 4
 
     method = args.mode  # 'iterative' | 'sampling'
-    work_dir = _build_work_dir(args.work_dir, args.config, method, prompt_strategy)
+    work_dir = _build_work_dir(args.work_dir, args.config, method)
     # Iterative results append separate seed entries; leave that existing behavior alone.
     result_path = osp.join(work_dir, 'martingale_sampling_results.npz')
     if method == 'sampling' and osp.exists(result_path) and not args.overwrite:

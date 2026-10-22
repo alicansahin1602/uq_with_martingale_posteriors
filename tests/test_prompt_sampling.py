@@ -136,16 +136,6 @@ class PromptSamplingTests(unittest.TestCase):
         self.assertEqual(result['distributions'].shape, (1, 2, 5, 4))
         self.assertIn('Your prior answers in previous steps', calls[-1])
 
-    def test_output_paths_separate_prompt_text_and_repeat_runs(self):
-        legacy = runner._build_work_dir('results', 'configs/model/run.yaml', 'sampling')
-        self.assertEqual(legacy, 'results/model/martingale_check/sampling')
-        a = build_prompt_strategy({'history_format': 'counts'})
-        b = build_prompt_strategy({'history_format': 'counts', 'extra_system_paragraphs': ['Changed']})
-        path_a = runner._build_work_dir('results', 'configs/model/run.yaml', 'sampling', a, 'run1')
-        path_b = runner._build_work_dir('results', 'configs/model/run.yaml', 'sampling', b, 'run1')
-        self.assertNotEqual(path_a, path_b)
-        self.assertNotEqual(path_a, runner._build_work_dir('results', 'configs/model/run.yaml', 'sampling', a, 'run2'))
-
     def test_cli_rejects_new_iterative_before_loading(self):
         root = Path(__file__).resolve().parents[1]
         args = ['runner', '--config', str(root / 'configs/simple_mcqa_gpt4o_mini/simple_mcqa_gpt4o_mini.yaml'),
@@ -156,7 +146,7 @@ class PromptSamplingTests(unittest.TestCase):
                 runner.main()
             load.assert_not_called()
 
-    def test_cli_protects_existing_legacy_sampling_before_loading(self):
+    def test_cli_protects_existing_sampling_before_loading(self):
         root = Path(__file__).resolve().parents[1]
         config = str(root / 'configs/simple_mcqa_gpt4o_mini/simple_mcqa_gpt4o_mini.yaml')
         with tempfile.TemporaryDirectory() as directory:
@@ -164,10 +154,12 @@ class PromptSamplingTests(unittest.TestCase):
             destination.mkdir(parents=True)
             np.savez(destination / 'martingale_sampling_results.npz', sentinel=np.array([42]))
             args = ['runner', '--config', config, '--work-dir', directory, '--mode', 'sampling']
-            with patch('sys.argv', args), patch.object(runner.DATASETS, 'build') as load:
-                with self.assertRaises(FileExistsError):
-                    runner.main()
-                load.assert_not_called()
+            for prompt_args in ([], ['--prompt-config', str(root / 'configs/prompts/counts_mean_probs.yaml')]):
+                with self.subTest(prompt_args=prompt_args):
+                    with patch('sys.argv', args + prompt_args), patch.object(runner.DATASETS, 'build') as load:
+                        with self.assertRaises(FileExistsError):
+                            runner.main()
+                        load.assert_not_called()
             with np.load(destination / 'martingale_sampling_results.npz') as saved:
                 self.assertEqual(saved['sentinel'][0], 42)
 
@@ -181,7 +173,8 @@ class PromptSamplingTests(unittest.TestCase):
                                                        return_value=deterministic_provider):
                 runner.main()
             paths = list(Path(directory).rglob('martingale_sampling_results.npz'))
-            self.assertEqual(len(paths), 1)
+            self.assertEqual(paths, [Path(directory) / 'simple_mcqa_gpt4o_mini' /
+                                    'martingale_check' / 'sampling' / 'martingale_sampling_results.npz'])
             with np.load(paths[0], allow_pickle=True) as result:
                 self.assertEqual(result['probs'].shape, (1, 1, 5, 4))
                 self.assertIn('Consider all available answer choices', result['prompt_history'][0, 0, 0])

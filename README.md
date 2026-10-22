@@ -116,18 +116,18 @@ retains its existing assistant prefill `Answer: `.
 
 ### Results and extending the code
 
-New strategies write to
-`<work-dir>/<model-config-folder>/martingale_check/sampling/<format>_<fingerprint>/<run-id>/`.
-The fingerprint includes resolved paragraphs, settings, and strategy version;
-each run gets a unique ID. Legacy paths stay unchanged, but existing sampling
-result files require `--overwrite` or a fresh work directory. Iterative result
-files retain their original seed-append behavior.
+All prompt strategies write results and logs directly to
+`<work-dir>/<model-config-folder>/martingale_check/sampling/`.
+No prompt-fingerprint or run-ID subfolders are created. Existing sampling
+result files require `--overwrite` or a fresh work directory. Use a different
+`--work-dir` to keep results from multiple prompt configurations or runs.
+Iterative result files retain their original seed-append behavior.
 
 Existing numeric result keys and user `prompt_history` arrays stay intact.
 Additional result fields store system-message histories and valid-class masks;
 metadata includes `prompt_cfg`, strategy version, and fingerprint. Raw provider
-logs also retain system text. Reports with fixed run paths need the new file
-path supplied explicitly; they do not discover new experiments automatically.
+logs also retain system text. Reports with fixed run paths need the appropriate
+work directory supplied explicitly; they do not discover new experiments automatically.
 
 For questions with fewer options than the global class dimension, new strategies
 only query valid branches. Absent branches have zero arrays and empty strings,
