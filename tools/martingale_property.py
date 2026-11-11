@@ -375,6 +375,9 @@ def main():
         else result["distributions"]
     )
     metrics = compute_martingale_metrics(dists_for_metrics, result["true_labels"])
+    accuracy_text = (f"{metrics['accuracy_at_p0']:.4f}"
+                     if np.isfinite(metrics['accuracy_at_p0'])
+                     else 'N/A (no unique ground-truth answers)')
 
     # Log summary
     N = result["distributions"].shape[0]
@@ -383,7 +386,7 @@ def main():
     logger.info(f"Martingale Property Check ({args.mode.upper()}) — Summary")
     logger.info(f"  Questions evaluated : {N}")
     logger.info(f"  Trajectories (J)    : {J_actual}")
-    logger.info(f"  Accuracy at p0      : {metrics['accuracy_at_p0']:.4f}")
+    logger.info(f"  Accuracy at p0      : {accuracy_text}")
     if args.mode != "retrieval":
         logger.info(f"  Iterations (K)      : {args.K}")
         logger.info(f"  Mean TV drift       : {metrics['mean_tv']:.4f}  "
@@ -443,7 +446,7 @@ def main():
 
     print(f"\n[martingale_property] Completed.")
     print(f"  Output              : {out_path}")
-    print(f"  Accuracy at p0      : {metrics['accuracy_at_p0']:.4f}")
+    print(f"  Accuracy at p0      : {accuracy_text}")
     print(f"  Mean TV drift       : {metrics['mean_tv']:.4f}")
     print(f"  Pass rate (TV<0.05) : {metrics['pass_rate_tv_005']:.4f}")
     print(f"  Pass rate (TV<0.10) : {metrics['pass_rate_tv_010']:.4f}")

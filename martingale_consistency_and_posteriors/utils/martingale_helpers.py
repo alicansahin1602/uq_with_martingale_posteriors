@@ -519,7 +519,9 @@ def compute_martingale_sampling_metrics(result: dict) -> dict:
     accuracy_at_p0 = None
     if true_labels is not None:
         true_labels = np.asarray(true_labels)
-        accuracy_at_p0 = float((initial_probs.argmax(axis=-1) == true_labels).mean())
+        labeled = true_labels >= 0
+        accuracy_at_p0 = (float((initial_probs.argmax(axis=-1)[labeled] == true_labels[labeled]).mean())
+                          if labeled.any() else float('nan'))
 
     return {
         "mean_error_l1": float(error_l1.mean()),
@@ -543,7 +545,7 @@ def compute_martingale_metrics(distributions: np.ndarray, true_labels: np.ndarra
     Parameters
     ----------
     distributions : (N, K+1, C)
-    true_labels   : (N,)
+    true_labels   : (N,), with -1 for questions without a unique gold answer.
 
     Returns
     -------
@@ -567,9 +569,12 @@ def compute_martingale_metrics(distributions: np.ndarray, true_labels: np.ndarra
     # Variance of each class probability across iterations (per question)
     class_variance = p_iter.var(axis=1)                          # (N, C)
 
-    # Greedy accuracy on the initial prediction
+    # Ambiguous items have label -1: do not turn unavailable accuracy into 0%.
     pred_labels = p0.argmax(axis=-1)
-    accuracy = float((pred_labels == true_labels).mean())
+    true_labels = np.asarray(true_labels)
+    labeled = true_labels >= 0
+    accuracy = (float((pred_labels[labeled] == true_labels[labeled]).mean())
+                if labeled.any() else float('nan'))
 
     return {
         # Scalar summaries

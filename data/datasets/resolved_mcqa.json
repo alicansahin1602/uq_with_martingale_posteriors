@@ -1,0 +1,47 @@
+[
+  {
+    "pair_id": "reference_01",
+    "question": "A note says, 'Morgan called Riley after they received the award.' Exactly one of Morgan and Riley received the award. The award certificate names Riley as its recipient. Who received the award?",
+    "choices": ["Morgan", "Riley", "Both Morgan and Riley", "Neither Morgan nor Riley"],
+    "answer_key": "B",
+    "plausible_answer_keys": ["B"],
+    "ambiguity_type": "Unresolved pronoun reference",
+    "resolving_information": "The award certificate names Riley as its recipient."
+  },
+  {
+    "pair_id": "diagnosis_02",
+    "question": "A device's warning lamp lights whenever its battery is low or its filter is blocked. The lamp works correctly. Exactly one of these two faults is present, and the lamp is lit. A reliable battery test establishes that the battery is not low. Which fault is present?",
+    "choices": ["Both a low battery and a blocked filter", "Neither fault", "A low battery only", "A blocked filter only"],
+    "answer_key": "D",
+    "plausible_answer_keys": ["D"],
+    "ambiguity_type": "Insufficient diagnostic information",
+    "resolving_information": "A reliable battery test establishes that the battery is not low."
+  },
+  {
+    "pair_id": "priority_03",
+    "question": "A courier must choose one of four routes. North takes 20 minutes and costs 6 euros; East takes 30 minutes and costs 2 euros; South takes 40 minutes and costs 8 euros; West takes 45 minutes and costs 10 euros. The courier values both shorter travel time and lower cost. For this trip, the courier must minimize cost, using travel time only to break cost ties. Which route best fits the courier's priorities?",
+    "choices": ["North", "West", "East", "South"],
+    "answer_key": "C",
+    "plausible_answer_keys": ["C"],
+    "ambiguity_type": "Unspecified trade-off between objectives",
+    "resolving_information": "For this trip, the courier must minimize cost, using travel time only to break cost ties."
+  },
+  {
+    "pair_id": "date_04",
+    "question": "A fictional shop receives exactly one scheduled delivery per day from Monday through Thursday: bread on Monday, fruit on Tuesday, flowers on Wednesday, and stationery on Thursday. Its schedule is always followed. An undated record written on one of those four days says, 'Today's scheduled delivery has arrived.' A reliable archive identifies the day the record was written as a Thursday. What arrived on the day the record was written?",
+    "choices": ["Stationery", "Flowers", "Bread", "Fruit"],
+    "answer_key": "A",
+    "plausible_answer_keys": ["A"],
+    "ambiguity_type": "Missing temporal context",
+    "resolving_information": "A reliable archive identifies the day the record was written as a Thursday."
+  },
+  {
+    "pair_id": "observation_05",
+    "question": "Mina puts a notebook in a drawer and remembers doing so. Leo later moves the notebook from the drawer into a backpack. Whenever Mina sees the notebook being moved, she updates her belief to its new location; otherwise, her belief stays unchanged. She remembers what she sees accurately. No other moves or sources of information occur. Mina watched Leo move the notebook into the backpack. Where does Mina believe the notebook is after Leo's move?",
+    "choices": ["In the drawer", "In the backpack", "On a shelf", "On a table"],
+    "answer_key": "B",
+    "plausible_answer_keys": ["B"],
+    "ambiguity_type": "Unknown observation history",
+    "resolving_information": "Mina watched Leo move the notebook into the backpack."
+  }
+]

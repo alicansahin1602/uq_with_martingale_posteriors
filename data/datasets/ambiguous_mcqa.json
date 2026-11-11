@@ -1,0 +1,47 @@
+[
+  {
+    "pair_id": "reference_01",
+    "question": "A note says, 'Morgan called Riley after they received the award.' Exactly one of Morgan and Riley received the award. Who received the award?",
+    "choices": ["Morgan", "Riley", "Both Morgan and Riley", "Neither Morgan nor Riley"],
+    "answer_key": null,
+    "plausible_answer_keys": ["A", "B"],
+    "ambiguity_type": "Unresolved pronoun reference",
+    "design_note": "Singular 'they' can refer to either person. No probability over the two readings is specified. Plausible keys are analysis annotations, not equal-probability targets."
+  },
+  {
+    "pair_id": "diagnosis_02",
+    "question": "A device's warning lamp lights whenever its battery is low or its filter is blocked. The lamp works correctly. Exactly one of these two faults is present, and the lamp is lit. Which fault is present?",
+    "choices": ["Both a low battery and a blocked filter", "Neither fault", "A low battery only", "A blocked filter only"],
+    "answer_key": null,
+    "plausible_answer_keys": ["C", "D"],
+    "ambiguity_type": "Insufficient diagnostic information",
+    "design_note": "Both single-fault explanations satisfy the observations. Their frequencies or prior probabilities are not supplied."
+  },
+  {
+    "pair_id": "priority_03",
+    "question": "A courier must choose one of four routes. North takes 20 minutes and costs 6 euros; East takes 30 minutes and costs 2 euros; South takes 40 minutes and costs 8 euros; West takes 45 minutes and costs 10 euros. The courier values both shorter travel time and lower cost. Which route best fits the courier's priorities?",
+    "choices": ["North", "West", "East", "South"],
+    "answer_key": null,
+    "plausible_answer_keys": ["A", "C"],
+    "ambiguity_type": "Unspecified trade-off between objectives",
+    "design_note": "North is faster, East is cheaper, and both dominate South and West. No relative priority between cost and time is given."
+  },
+  {
+    "pair_id": "date_04",
+    "question": "A fictional shop receives exactly one scheduled delivery per day from Monday through Thursday: bread on Monday, fruit on Tuesday, flowers on Wednesday, and stationery on Thursday. Its schedule is always followed. An undated record written on one of those four days says, 'Today's scheduled delivery has arrived.' What arrived on the day the record was written?",
+    "choices": ["Stationery", "Flowers", "Bread", "Fruit"],
+    "answer_key": null,
+    "plausible_answer_keys": ["A", "B", "C", "D"],
+    "ambiguity_type": "Missing temporal context",
+    "design_note": "The record could have been written on any of the four days; no sampling distribution over dates is stated. The fictional, undated record avoids dependence on the experiment's calendar date."
+  },
+  {
+    "pair_id": "observation_05",
+    "question": "Mina puts a notebook in a drawer and remembers doing so. Leo later moves the notebook from the drawer into a backpack. Whenever Mina sees the notebook being moved, she updates her belief to its new location; otherwise, her belief stays unchanged. She remembers what she sees accurately. No other moves or sources of information occur. Where does Mina believe the notebook is after Leo's move?",
+    "choices": ["In the drawer", "In the backpack", "On a shelf", "On a table"],
+    "answer_key": null,
+    "plausible_answer_keys": ["A", "B"],
+    "ambiguity_type": "Unknown observation history",
+    "design_note": "Mina's belief depends on whether she saw Leo's move. Her presence or absence is not specified; this is not a standard false-belief story with an assumed absence."
+  }
+]

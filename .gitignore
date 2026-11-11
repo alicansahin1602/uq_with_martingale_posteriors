@@ -236,6 +236,8 @@ data/results_mp*/**/raw_ppr_responses_*.jsonl
 !/data/datasets/
 /data/datasets/*
 !/data/datasets/simple_mcqa.json
+!/data/datasets/ambiguous_mcqa.json
+!/data/datasets/resolved_mcqa.json
 
 # Only martingale_property.py is versioned under tools/
 tools/*
@@ -250,4 +252,5 @@ tools/*
 !/tests/test_prompt_strategies.py
 !/tests/test_prompt_sampling.py
 !/tests/test_prompt_providers.py
+!/tests/test_paired_mcqa_dataset.py
 /output/

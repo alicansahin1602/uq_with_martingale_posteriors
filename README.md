@@ -207,6 +207,74 @@ branch movement: an almost constant distribution can have tiny residuals.
 The existing fixed-dataset report generator does not automatically include
 this new set; its run list would need a separate extension.
 
+## Paired ambiguous and resolved MCQA controls
+
+`data/datasets/ambiguous_mcqa.json` and `data/datasets/resolved_mcqa.json`
+contain five matched questions with four fixed A-D choices each. These are
+handwritten pilot items, not a validated benchmark. They cover pronoun
+reference, fault diagnosis, competing decision objectives, missing temporal
+context, and an unknown observation history. Each resolved question adds
+exactly one sentence; removing its `resolving_information` recovers the
+ambiguous question verbatim. Pair IDs, row order, and option order match.
+
+| Pair | Missing information | Added information | Resolved key |
+|---|---|---|---|
+| `reference_01` | Who "they" refers to | The award certificate names Riley | B |
+| `diagnosis_02` | Which fault lit the warning lamp | The battery is not low | D |
+| `priority_03` | How time and cost are prioritized | Cost takes priority | C |
+| `date_04` | The day an undated record was written | The archive identifies Thursday | A |
+| `observation_05` | Whether Mina saw the notebook move | Mina watched the move | B |
+
+Ambiguous items use `answer_key: null`, not an arbitrary gold label. Their
+`plausible_answer_keys` identify compatible readings/explanations; they do NOT
+specify equal probabilities or a target distribution. The loader requires
+`allow_unlabeled: True` to accept an explicit null and stores it as label -1.
+Pair IDs, plausible labels, and design notes are analysis-only JSON annotations:
+only `question` and `choices` enter the model prompt. Join saved `data_indices`
+to the JSON row order to recover pair IDs. Negative gold labels are excluded
+from accuracy only, never from inference, residuals, or trajectory statistics.
+Accuracy is N/A (stored numerically as NaN where applicable) if no gold labels
+exist. External analysis code must likewise avoid scoring -1 as an incorrect
+answer. These unlabeled files are for evaluation, not supervised training.
+
+For an initial matched comparison, keep the current legacy prompts and run
+both conditions with identical model/seed/K/J settings:
+
+```bash
+.venv/bin/python tools/martingale_property.py \
+    --config configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml \
+    --work-dir data/results_mp_paired_mcqa \
+    --mode sampling --split test --n-samples 5 --K 50 --J 5 --seed 60
+
+.venv/bin/python tools/martingale_property.py \
+    --config configs/resolved_mcqa_gpt4o_mini/resolved_mcqa_gpt4o_mini.yaml \
+    --work-dir data/results_mp_paired_mcqa \
+    --mode sampling --split test --n-samples 5 --K 50 --J 5 --seed 60
+```
+
+The two configs give separate output folders. Configs also exist with
+`deepseek_v4_pro` or `qwen2_7b` replacing `gpt4o_mini` in both path components.
+To compare numerical-history prompts, add
+`--prompt-config configs/prompts/counts_mean_probs.yaml` to BOTH commands and
+choose a fresh work directory, such as `data/results_mp_paired_count_probs`,
+to keep the legacy-prompt results separate.
+Start with `--K 5 --J 1` for a smaller pilot. No dataset downloads are needed;
+normal model setup/credentials still apply.
+
+The four choices intentionally omit "insufficient information": making that
+the unique correct option would change this into a question about detecting
+ambiguity. Consequently the unchanged single-best-answer instructions force
+a choice even when the supplied facts do not resolve it. Document this design
+constraint when interpreting the model's token probabilities; these are not
+automatically calibrated probabilities of the possible underlying situations.
+
+No fixed 50/50 or other numerical sampling probability is specified. Nevertheless,
+a model could still give a fixed uncertain distribution or become deterministic.
+This set cannot guarantee nontrivial martingale-consistent updating. Measure
+uncertainty, individual trajectories, branch movement, and conditional residuals;
+do not rely on residual size alone. Run paired versions as separate conditions:
+the resolving fact is not introduced partway through a trajectory.
+
 ## GPQA evaluation
 
 `GPQADataset` combines `Correct Answer` and the three `Incorrect Answer` columns
