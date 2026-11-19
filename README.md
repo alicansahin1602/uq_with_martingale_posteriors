@@ -325,3 +325,45 @@ download GPQA, load model weights, or make API calls:
 ```bash
 python -m unittest discover -s tests -p 'test_gpqa_dataset.py' -v
 ```
+
+## Repeated scoring to reduce API noise (`--prompt-rep`)
+
+API providers do not return identical probabilities for an identical prompt:
+requests can be served by different backends, and GPU arithmetic is not exactly
+reproducible. Section 23 of `tools/martingale_property_test_sampling_v2.ipynb`
+measures this noise from prompts that the experiment already sends more than once.
+
+`--prompt-rep R` (sampling mode only) scores every prompt with R separate requests
+and uses the arithmetic mean of the R label-probability vectors:
+
+```bash
+.venv/bin/python tools/martingale_property.py \
+    --config configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml \
+    --work-dir data/results_mp_ambiguous_mcqa_rep5 \
+    --mode sampling --split test --n-samples 5 --K 50 --J 5 --seed 60 --prompt-rep 5
+```
+
+- The default `1` makes one call per prompt: results and logs are unchanged.
+  `api_model.prompt_rep` in a model config sets a default; the CLI flag overrides it.
+  Iterative mode rejects values other than 1.
+- Cost is R times the scoring calls (4,905 → 24,525 calls for the command above).
+  If calls are independent, the noise standard deviation shrinks roughly like 1/√R.
+- Each repetition is its own request, not `n=R` choices of one request (those
+  typically share one forward pass of the prompt).
+- Returned probabilities are the mean over repetitions; class scores are the log of
+  that mean (normalized over the prompt's valid labels; absent labels keep the usual
+  finite floor). With R = 1 the scores stay the raw provider log-probabilities.
+- The raw log keeps one record per call with that call's `resulting_probs`, plus
+  `query_id`, `prompt_repetitions`, `repeat_index`, `averaged_probs` and
+  `averaged_class_scores`. Result metadata stores `prompt_repetitions` and
+  `repetition_aggregation`.
+- Local Hugging Face scoring is deterministic, so R > 1 only repeats identical
+  forward passes (a warning is logged).
+- Averaging reduces call-to-call noise; it does not remove systematic differences
+  between backends. A run served by several backends averages over that mix.
+
+Offline tests (mocked providers, no API calls):
+
+```bash
+MPLCONFIGDIR=/tmp/codex-prompt-mpl .venv/bin/python -m unittest discover -s tests -p 'test_prompt_repetition.py' -v
+```

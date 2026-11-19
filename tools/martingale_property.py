@@ -104,6 +104,11 @@ def parse_args():
                    help="'iterative': one call per step (existing); "
                         "'sampling': use sampling for probability estimation.")
 
+    p.add_argument("--prompt-rep", type=int, default=None,
+                   help="Sampling mode only: separate scoring calls per prompt; their label "
+                        "probabilities are averaged to reduce scoring noise (overrides "
+                        "api_model.prompt_rep in config; default 1 = one call, unchanged).")
+
     p.add_argument("--J", type=int, default=1,
                    help="Number of independent trajectories (full K-step runs) per question, "
                         "each restarted fresh from the initial prompt. J>1 estimates the "
@@ -158,6 +163,13 @@ def main():
     if args.mode != 'sampling' and not prompt_strategy.is_legacy:
         raise ValueError('New prompt strategies require --mode sampling; iterative is unchanged.')
     cfg.prompt_cfg = prompt_strategy.config
+    # Repeated scoring: CLI overrides the config; 1 keeps the original single call per prompt.
+    prompt_rep = (args.prompt_rep if args.prompt_rep is not None
+                  else (cfg.get('api_model') or {}).get('prompt_rep', 1))
+    if isinstance(prompt_rep, bool) or not isinstance(prompt_rep, int) or prompt_rep < 1:
+        raise ValueError('--prompt-rep / api_model.prompt_rep must be a positive integer.')
+    if args.mode != 'sampling' and prompt_rep != 1:
+        raise ValueError('--prompt-rep requires --mode sampling; iterative mode is unchanged.')
 
     if args.test_run:
         args.K = 3
@@ -185,7 +197,7 @@ def main():
 
     logger.info(
         f"K={args.K}  n_samples={args.n_samples}  "
-        f"seed={args.seed}  split={args.split}"
+        f"seed={args.seed}  split={args.split}  prompt_rep={prompt_rep}"
     )
 
     # Build provider and dataset — dispatch on whether api_model is present
@@ -229,6 +241,9 @@ def main():
         logger.info(f"Local HuggingFace model: {api_cfg.model_name} on {device}")
 
     if args.mode == "sampling":
+        if prompt_rep > 1:
+            logger.info(f"Each prompt is scored {prompt_rep} times; label probabilities are averaged "
+                        f"(about {prompt_rep}x the scoring calls).")
         if provider == "openai":
             get_probs = _build_openai_martingale_sampling_provider(
                 model_name=api_cfg.model_name,
@@ -237,6 +252,7 @@ def main():
                 #n_api_samples=n_api_samples,
                 api=os.getenv("OPENAI_API_KEY"),
                 raw_log_path=osp.join(work_dir, f"raw_direct_query_responses_{timestamp}.jsonl"),
+                prompt_rep=prompt_rep,
             )
         elif provider == "deepseek":
             get_probs = _build_deepseek_martingale_sampling_provider(
@@ -246,14 +262,19 @@ def main():
                 #n_api_samples=n_api_samples,
                 api=os.getenv("DEEPSEEK_API_KEY"),
                 raw_log_path=osp.join(work_dir, f"raw_direct_query_responses_{timestamp}.jsonl"),
+                prompt_rep=prompt_rep,
             )
         elif provider == 'huggingface':
+            if prompt_rep > 1:
+                logger.warning("Local next-token scoring is deterministic: repeated forward passes "
+                               "normally agree exactly, so prompt_rep > 1 only adds compute.")
             get_probs = _build_local_hf_martingale_sampling_provider(
                 model_name=api_cfg.model_name,
                 model=model,
                 tokenizer=tokenizer,
                 label_chars=label_chars,
                 raw_log_path=osp.join(work_dir, f"raw_direct_query_responses_{timestamp}.jsonl"),
+                prompt_rep=prompt_rep,
             )
 
         else:
