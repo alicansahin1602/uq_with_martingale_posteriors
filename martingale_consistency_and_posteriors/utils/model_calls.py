@@ -20,26 +20,39 @@ from google.genai.errors import APIError as GoogleAPIError
 # ---------------------------------------------------------------------------
 # Helper functions
 # ---------------------------------------------------------------------------
-def _retry_with_backoff(fn: Callable, max_retries: int = 10, base_delay: float = 1.0):
-    """Call fn(), retrying on rate-limit errors with exponential backoff.
+_TRANSIENT_STATUS_CODES = {500, 502, 503, 504}
+_MAX_TRANSIENT_DELAY = 60.0   # seconds; caps the wait after network and server errors
 
-    OpenAI/DeepSeek TPM limits are often hit in tight per-prompt loops; a
-    transient 429 shouldn't abort a whole batch run. Google's genai SDK
-    doesn't raise openai.RateLimitError -- its 429s surface as a
-    GoogleAPIError (ClientError) with .code == 429 -- so that's checked
-    separately; any other GoogleAPIError (e.g. a 400/500) is re-raised
-    immediately rather than burning retries on a non-transient failure.
+
+def _retry_with_backoff(fn: Callable, max_retries: int = 10, base_delay: float = 1.0):
+    """Call fn(), retrying temporary failures with exponential backoff.
+
+    Retried:
+      * rate limits (openai.RateLimitError, Google 429): waits 1, 2, 4, ... s, as before;
+      * temporary network and server failures: dropped connections and timeouts
+        (openai.APIConnectionError, which includes APITimeoutError) and server errors
+        (openai.InternalServerError, Google 500/502/503/504). Their waits are capped at
+        60 s, so 10 attempts wait about 4 minutes in total before giving up.
+    Everything else (bad request, authentication, permission, other Google errors)
+    is re-raised immediately rather than burning retries on a non-transient failure.
+    The OpenAI client additionally retries twice internally on each attempt.
     """
     for attempt in range(max_retries):
         try:
             return fn()
-        except (openai.RateLimitError, GoogleAPIError) as e:
-            if isinstance(e, GoogleAPIError) and getattr(e, "code", None) != 429:
+        except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError,
+                GoogleAPIError) as e:
+            google_code = getattr(e, "code", None) if isinstance(e, GoogleAPIError) else None
+            if isinstance(e, GoogleAPIError) and google_code != 429 and google_code not in _TRANSIENT_STATUS_CODES:
                 raise
             if attempt == max_retries - 1:
                 raise
+            rate_limited = isinstance(e, openai.RateLimitError) or google_code == 429
             delay = base_delay * (2 ** attempt)
-            print(f"Rate limit hit, retrying in {delay:.1f}s (attempt {attempt + 1}/{max_retries})...")
+            if not rate_limited:
+                delay = min(delay, _MAX_TRANSIENT_DELAY)
+            reason = 'Rate limit hit' if rate_limited else f'Temporary API failure ({type(e).__name__})'
+            print(f"{reason}, retrying in {delay:.1f}s (attempt {attempt + 1}/{max_retries})...", flush=True)
             time.sleep(delay)
 
 
@@ -419,6 +432,9 @@ def _score_api_sampling_request(
     missing_probability_factor: float,
     prompt_rep: int,
     raw_log_path: Optional[str],
+    top_logprobs: int = 20,
+    first_token_only: bool = False,
+    max_completion_tokens: Optional[int] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Score one prompt with ``prompt_rep`` separate API calls.
 
@@ -452,7 +468,7 @@ def _score_api_sampling_request(
         content = choice.logprobs.content if choice.logprobs else None
         score_diagnostics = {}
         local_scores, local_probs = _first_martingale_sampling_logits_and_probs(
-            content,
+            content[:1] if first_token_only and content else content,
             valid_labels,
             missing_probability=missing_probability,
             missing_probability_factor=missing_probability_factor,
@@ -477,7 +493,10 @@ def _score_api_sampling_request(
                 "valid_labels": valid_labels,
                 "valid_class_mask": valid_mask.tolist(),
                 "temperature": temperature,
-                "top_logprobs": 20,
+                "top_logprobs": top_logprobs,
+                **({"scoring_token_index": 0} if first_token_only else {}),
+                **({"max_completion_tokens": max_completion_tokens}
+                   if max_completion_tokens is not None else {}),
                 "missing_probability": missing_probability,
                 "missing_probability_factor": missing_probability_factor,
                 **score_diagnostics,
@@ -824,6 +843,19 @@ def _build_local_hf_provider(
     return get_probs
 
 
+def _openai_scoring_reasoning_options(reasoning_effort: Optional[str]) -> dict:
+    """Keep legacy requests unchanged; disable reasoning for Luna logprob scoring.
+
+    This pipeline requests logprobs (and temperature), so reasoning-enabled
+    settings are incompatible. YAML must use the string "none", not null.
+    """
+    if reasoning_effort is None:
+        return {}
+    if reasoning_effort != "none":
+        raise ValueError('MCQA logprob scoring requires reasoning_effort="none" when specified.')
+    return {"reasoning_effort": "none"}
+
+
 def _build_openai_provider(
     model_name: str,
     label_chars: List[str],
@@ -831,6 +863,7 @@ def _build_openai_provider(
     n_api_samples: int,
     api: str = None,
     raw_log_path: Optional[str] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> Callable[[List[str]], np.ndarray]:
     """OpenAI provider.
 
@@ -838,6 +871,7 @@ def _build_openai_provider(
     use_logprobs=False — n_api_samples calls per prompt using temperature sampling.
     """
 
+    reasoning_options = _openai_scoring_reasoning_options(reasoning_effort)
     client = openai.OpenAI(api_key=api)
     n_classes = len(label_chars)
 
@@ -862,7 +896,8 @@ def _build_openai_provider(
                         #extra_body={"thinking": {"type": "enabled"}},
                         logprobs=True,
                         top_logprobs=20,
-                        temperature=0.5
+                        temperature=0.5,
+                        **reasoning_options,
                     ))
                 except PermissionDeniedError as e:
                     print("status_code:", getattr(e, "status_code", None))
@@ -879,6 +914,7 @@ def _build_openai_provider(
                 _log_raw_response(raw_log_path, {
                     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     "provider": "openai_iterative",
+                    **reasoning_options,
                     "model_name": model_name,
                     "prompt_index": i,
                     "use_logprobs": True,
@@ -909,6 +945,7 @@ def _build_openai_provider(
                             max_tokens=1024,
                             logprobs=True,
                             top_logprobs=20,
+                            **reasoning_options,
                         ))
                     except PermissionDeniedError as e:
                         print("status_code:", getattr(e, "status_code", None))
@@ -1507,11 +1544,16 @@ def _build_openai_martingale_sampling_provider(
     missing_probability: float = 1e-10,
     missing_probability_factor: float = 10.0,
     prompt_rep: int = 1,
+    reasoning_effort: Optional[str] = None,
+    max_completion_tokens: int = 1,
 ) -> Callable[[List[str | RenderedPrompt]], Tuple[np.ndarray, np.ndarray]]:
     """Build the OpenAI scorer for the exact branching experiment.
 
     Inputs can be legacy user strings or RenderedPrompt messages with explicit
     labels. Only message assembly changes; probability extraction is shared.
+
+    Always score the first output position, even when the completion budget is
+    larger than one token. Extra generated text never becomes scoring context.
 
     The returned ``get_probs(prompts)`` callable returns a pair:
 
@@ -1521,7 +1563,7 @@ def _build_openai_martingale_sampling_provider(
     OpenAI's API does not provide raw logits. Token log probabilities are
     logit-equivalent up to a shared additive constant, so they preserve all
     centered-logit comparisons requested by the experiment. Scores for labels
-    omitted by the truncated top-20 response use an adaptive finite imputation
+    omitted by the truncated top-k response use an adaptive finite imputation
     capped by ``missing_probability``; the rule is recorded in the metadata.
 
     ``prompt_rep`` (default 1) is the number of separate requests per prompt.
@@ -1534,12 +1576,18 @@ def _build_openai_martingale_sampling_provider(
     returned class probabilities. Local residuals still weight every
     hypothetical continuation by its probability in the current vector.
     """
-    if len(label_chars) > 20:
+    # Use five candidates for Luna (including dated snapshots), twenty otherwise.
+    is_luna = model_name.lower() == "gpt-6-luna" or model_name.lower().startswith("gpt-6-luna-")
+    top_logprobs = 5 if is_luna else 20
+    if len(label_chars) > top_logprobs:
         raise ValueError(
-            "OpenAI supports at most 20 top_logprobs; this provider cannot "
-            "score more than 20 classes consistently."
+            f"{model_name} sampling requests top_logprobs={top_logprobs}; "
+            f"cannot score more than {top_logprobs} classes consistently."
         )
     prompt_rep = _validate_prompt_rep(prompt_rep)
+    reasoning_options = _openai_scoring_reasoning_options(reasoning_effort)
+    if type(max_completion_tokens) is not int or max_completion_tokens < 1:
+        raise ValueError("max_completion_tokens must be a positive integer.")
 
     client = openai.OpenAI(api_key=api)
     n_classes = len(label_chars)
@@ -1562,9 +1610,10 @@ def _build_openai_martingale_sampling_provider(
                         {"role": "user", "content": request.user_text},
                     ],
                     logprobs=True,
-                    top_logprobs=20,
+                    top_logprobs=top_logprobs,
                     temperature=temperature,
-                    max_completion_tokens=1
+                    max_completion_tokens=max_completion_tokens,
+                    **reasoning_options,
                 )
 
             class_scores[prompt_index], probabilities[prompt_index] = _score_api_sampling_request(
@@ -1579,6 +1628,9 @@ def _build_openai_martingale_sampling_provider(
                 missing_probability_factor=missing_probability_factor,
                 prompt_rep=prompt_rep,
                 raw_log_path=raw_log_path,
+                top_logprobs=top_logprobs,
+                first_token_only=True,
+                max_completion_tokens=max_completion_tokens,
             )
 
         return class_scores, probabilities
@@ -1603,11 +1655,13 @@ def _build_openai_martingale_sampling_provider(
         "missing_class_probability_factor": float(missing_probability_factor),
         "missing_class_score_policy": "min(log(cap), top_k_cutoff - log(factor))",
         "unquantified_logprob_sentinel": -9999.0,
+        "scoring_position": "first_output_token",
         "decoding_parameters": {
             "temperature": float(temperature),
             "logprobs": True,
-            "top_logprobs": 20,
-            "max_completion_tokens": 1,
+            "top_logprobs": top_logprobs,
+            "max_completion_tokens": max_completion_tokens,
+            **reasoning_options,
         },
         "prompt_repetitions": prompt_rep,
         "repetition_aggregation": (

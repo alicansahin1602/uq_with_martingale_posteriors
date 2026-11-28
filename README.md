@@ -367,3 +367,100 @@ Offline tests (mocked providers, no API calls):
 ```bash
 MPLCONFIGDIR=/tmp/codex-prompt-mpl .venv/bin/python -m unittest discover -s tests -p 'test_prompt_repetition.py' -v
 ```
+
+## Prompt ladder: which wording keeps the model martingale-consistent?
+
+Each variant changes **one** thing compared with the variant it is built on, so a change in
+behaviour can be traced back to that one change. Exact messages for t = 0..5:
+`examples/prompt_previews/ladder/` (regenerate with `tools/prompt_ladder.py preview`).
+
+| id | variant (prompt file) | built on | the one change |
+|---|---|---|---|
+| V0 | `configs/prompts/legacy.yaml` | – | baseline |
+| V1 | `configs/prompts/labels.yaml` | V0 | neutral HISTORY block, same format from t=0 |
+| V2 | `configs/prompts/ladder/labels_sampling_aware.yaml` | V1 | history = random samples, not verified answers |
+| V3 | `configs/prompts/ladder/labels_sampling_aware_no_flip.yaml` | V2 | a sampled label is not a challenge |
+| V4 | `configs/prompts/ladder/next_draw.yaml` | V1 | task: predict the next random draw (`task_framed`) |
+| V5 | `configs/prompts/ladder/next_draw_urn_n4.yaml` | V4 | explicit Pólya-urn rule, N = 4 (instructed) |
+| V6 | `configs/prompts/ladder/labels_sampling_aware_no_flip_urn_n4.yaml` | V3 | explicit Pólya-urn rule, N = 4 (instructed) |
+| C1 | `configs/prompts/ladder/control_ignore_history.yaml` | V1 | control: ignore the history |
+| C2 | `configs/prompts/ladder/control_challenge.yaml` | V0 | control: reconsider previous answers |
+
+`strategy: task_framed` is `configurable` with both task sentences replaced by literal text
+(`params.system_task`, `params.user_task`). Older prompt files render exactly as before.
+
+```bash
+.venv/bin/python tools/prompt_ladder.py preview                                   # read the prompts, no calls
+.venv/bin/python tools/prompt_ladder.py run --model qwen2_7b --stage screen        # local, free
+.venv/bin/python tools/prompt_ladder.py run --model gpt4o_mini --stage screen --dry-run
+.venv/bin/python tools/prompt_ladder.py run --model gpt4o_mini --stage screen
+.venv/bin/python tools/prompt_ladder.py compare data/prompt_ladder/screen          # one Excel table
+```
+
+- `screen`: K=4, J=2, prompt_rep 5 (1 for local models): 625 calls per variant and dataset
+  (5 questions). `full`: K=15, J=5, prompt_rep 5, for the best two or three variants
+  (`--variants legacy next_draw ...`).
+- Results: `data/prompt_ladder/<stage>/<variant>/<dataset>_<model>/martingale_check/sampling/`.
+  Finished runs are skipped, so a stopped sweep can be restarted with the same command.
+- `compare` writes `prompt_ladder_comparison.xlsx` (drift share per window, residual vs. scoring
+  noise, reaction to the favourite's first appearance, p0 guardrails, verdict) and an
+  `update_rule_analysis.xlsx` next to every run. Edit `THRESHOLDS` in `tools/prompt_ladder.py`
+  before looking at results.
+
+History probe (fixed, hand-built histories instead of sampled ones; per question about 25 prompts):
+
+```bash
+.venv/bin/python tools/history_probe.py \
+    --config configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml \
+    --prompt-config configs/prompts/ladder/next_draw.yaml \
+    --work-dir data/prompt_ladder/probe/next_draw --prompt-rep 5
+```
+
+It writes `history_probe.xlsx`: first reaction to every label, the urn strength N and schedule
+slope when the favourite / runner-up is drawn repeatedly, and the order effect of (f, f, s).
+
+Offline tests (mock models, no API calls):
+
+```bash
+.venv/bin/python -m unittest tests/test_prompt_ladder.py tests/test_history_probe.py -v
+```
+
+### GPT-6 Luna
+
+The `gpt6_luna` configs mirror every `gpt4o_mini` dataset config. For example:
+
+```bash
+.venv/bin/python tools/martingale_property.py \
+    --config configs/ambiguous_mcqa_gpt6_luna/ambiguous_mcqa_gpt6_luna.yaml \
+    --work-dir data/results_mp_gpt6_luna_ambiguous_mcqa \
+    --mode sampling --split test --n-samples 5 --K 20 --J 5 --seed 60 --prompt-rep 5
+```
+
+Use the same `OPENAI_API_KEY` and optional `--prompt-config` as for GPT-4o mini.
+The model ID is `gpt-6-luna`. Its base config explicitly sets
+`api_model.reasoning_effort: "none"`: reasoning must be disabled for this
+temperature/logprob scoring protocol. The provider forwards that setting and
+records it in the sampling result metadata; existing configs omit it and retain
+their previous request settings. This experiment therefore evaluates Luna with
+reasoning disabled, not its default reasoning mode.
+
+Sampling keeps temperature 0.5. It requests `top_logprobs=5` for GPT-6 Luna
+and its dated snapshots, and `20` for other models. Luna's config sets
+`max_completion_tokens=16` because a budget of 1 produced an output-limit
+error. This is an initial budget to try, not a documented minimum. Override it
+with `--cfg-options api_model.max_completion_tokens=32` if needed. Other
+configs retain the default budget of 1. OpenAI sampling always scores only
+the first output-token position, regardless of the allowed completion length;
+it never searches later generated text for an answer letter. The actual budget
+and scoring position are recorded in the logs and sampling metadata.
+Dataset preparation, prompt selection, label sampling, and branch weighting are
+shared with GPT-4o mini. `--prompt-rep 5` repeats every scoring call five times;
+omit it for one call per prompt.
+
+Compatibility reference: [OpenAI deployment checklist](https://developers.openai.com/api/docs/guides/deployment-checklist).
+
+Offline validation (no API requests):
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p 'test_gpt6_luna.py' -v
+```

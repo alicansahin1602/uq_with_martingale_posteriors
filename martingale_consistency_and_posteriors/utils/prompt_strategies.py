@@ -1,6 +1,7 @@
 """Configurable history and paragraph rendering, independent of model scoring."""
 
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
 import json
 from collections.abc import Mapping
@@ -122,6 +123,10 @@ def render_history(context, history_format, decimals):
 class ConfigurablePromptStrategy(PromptStrategy):
     """Compose a chosen history representation and independent literal paragraphs."""
 
+    def system_task_text(self):
+        """Opening sentence of the system prompt; None keeps the default one."""
+        return None
+
     def render(self, context):
         cfg = self.config
         if not context.base_user_prompt.endswith('\nAnswer:'):
@@ -142,7 +147,7 @@ class ConfigurablePromptStrategy(PromptStrategy):
         else:
             system = build_configurable_system_prompt(
                 context.valid_labels, cfg['history_format'], cfg['treatment'],
-                cfg['extra_system_paragraphs'],
+                cfg['extra_system_paragraphs'], task_text=self.system_task_text(),
             )
             history_text = render_history(context, cfg['history_format'], cfg['probability_decimals'])
         sections = [context.base_user_prompt[:-len('\nAnswer:')]]
@@ -151,6 +156,45 @@ class ConfigurablePromptStrategy(PromptStrategy):
             sections.append(history_text)
         sections.extend(user_extras['after_history'])
         return RenderedPrompt(system, '\n\n'.join(sections) + '\nAnswer:', context.valid_labels)
+
+
+# First line of every dataset prompt used here (ARC, CSQA, GPQA, OBQA, SciQ, local MCQA).
+DATASET_TASK_LINE = 'Return the label of the correct answer for the question below.'
+
+
+@register_prompt_strategy('task_framed')
+class TaskFramedPromptStrategy(ConfigurablePromptStrategy):
+    """'configurable' with a different task: both task sentences are literal text.
+
+    params.system_task  replaces the opening sentence of the system prompt
+                        ("... Select the single best answer from the provided options.").
+    params.user_task    replaces the first line of the question (DATASET_TASK_LINE).
+
+    History block, paragraphs and response format are exactly those of 'configurable',
+    so a task_framed prompt differs from its configurable twin only in these two sentences.
+    """
+
+    def __init__(self, config):
+        super().__init__(config)
+        params = self.config['params']
+        if set(params) != {'system_task', 'user_task'}:
+            raise ValueError('task_framed needs params.system_task and params.user_task, nothing else.')
+        for name, text in params.items():
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(f'params.{name} must be non-empty text.')
+        if self.config['treatment'] == 'current':
+            raise ValueError("task_framed needs treatment 'summary_neutral' or 'sampling_aware'.")
+
+    def system_task_text(self):
+        return self.config['params']['system_task']
+
+    def render(self, context):
+        question = context.base_user_prompt
+        if not question.startswith(DATASET_TASK_LINE + '\n'):
+            # e.g. RACE starts differently; refuse instead of silently keeping the old task.
+            raise ValueError(f'task_framed expects questions starting with "{DATASET_TASK_LINE}".')
+        question = self.config['params']['user_task'] + question[len(DATASET_TASK_LINE):]
+        return super().render(replace(context, base_user_prompt=question))
 
 
 def build_prompt_strategy(prompt_cfg=None):

@@ -77,10 +77,18 @@ SUMMARY
     return prompt
 
 
-def build_configurable_system_prompt(valid_labels, history_format, treatment, extra_paragraphs=()):
+CONFIGURABLE_TASK_TEXT = (
+    'You are a multiple-choice question answering assistant. Select the single best '
+    'answer from the provided options.'
+)
+
+
+def build_configurable_system_prompt(valid_labels, history_format, treatment, extra_paragraphs=(),
+                                     task_text=None):
     """Explain only the selected history fields; keep the single-letter contract.
 
     Extra paragraphs are literal text placed before the final output rule.
+    ``task_text`` replaces the opening task sentence (None keeps CONFIGURABLE_TASK_TEXT).
     This builder does not change the legacy ``mcqa_system_prompt`` above.
     """
     labels = ', '.join(valid_labels)
@@ -97,8 +105,7 @@ def build_configurable_system_prompt(valid_labels, history_format, treatment, ex
         )
     definitions.append('No correctness feedback was provided.')
     sections = [
-        'You are a multiple-choice question answering assistant. Select the single best '
-        'answer from the provided options.',
+        CONFIGURABLE_TASK_TEXT if task_text is None else task_text,
         f'VALID ANSWER LABELS\n{labels}',
         'PREVIOUS ANSWERS\n' + '\n'.join(definitions),
     ]

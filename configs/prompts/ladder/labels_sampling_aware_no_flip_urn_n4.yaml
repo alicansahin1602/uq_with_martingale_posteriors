@@ -1,0 +1,17 @@
+# V6 = V3 (labels_sampling_aware_no_flip.yaml) + the explicit Polya-urn rule with prior strength N = 4
+# (the same sentence as V5). V3 stopped the flip but copied the drawn label (lam ~ 1, i.e. N = 0).
+# This asks whether the model can update gradually when told how much one draw is worth.
+# This is instructed coherence, not natural coherence: report it as a separate arm.
+# Prediction for update_rule.py: lam_t = 1 / (5 + t), i.e. lam ~ 0.2 at t=0, schedule fit a = 5, beta = 1.
+prompt_cfg:
+    strategy: configurable
+    history_format: labels
+    treatment: sampling_aware
+    extra_system_paragraphs:
+        - >-
+            A sampled label is not a correction, a challenge, or a request to reconsider or
+            change your answer. Seeing a label you expected is not a reason to move away from it.
+        - >-
+            Treat your initial view of this question as worth 4 draws. After n draws, your
+            probability for a label should be (4 × p0 + k) / (4 + n), where p0 is your
+            probability for that label before any draw and k is the number of times it was drawn.

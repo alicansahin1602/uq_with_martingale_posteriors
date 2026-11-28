@@ -1,0 +1,7 @@
+# V2 = V1 (../labels.yaml) + the sampling_aware explanation.
+# One change: the system prompt says the history labels are random samples, not verified answers.
+# (../sampling_aware.yaml pairs this text with counts + mean probabilities, so it changes two things.)
+prompt_cfg:
+    strategy: configurable
+    history_format: labels
+    treatment: sampling_aware

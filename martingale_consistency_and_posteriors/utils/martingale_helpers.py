@@ -1,5 +1,8 @@
 from copy import deepcopy
 from typing import List, Callable, Optional, Tuple
+import hashlib
+import json
+import os
 import re
 import transformers
 import numpy as np
@@ -89,6 +92,69 @@ def _call_martingale_sampling_get_probs(
     return logits, probs
 
 
+# ---------------------------------------------------------------------------
+# Checkpoints for long sampling runs
+# ---------------------------------------------------------------------------
+# Per-trajectory arrays that a checkpoint stores; together with p_0 and the
+# done mask they are everything the sampling loop writes.
+_CHECKPOINT_ARRAYS = (
+    'logits', 'probs', 'labels', 'branch_logits', 'branch_probs', 'expected_next',
+    'residuals', 'error_l1', 'error_l2', 'error_max', 'prompt_history',
+    'branch_prompt_history', 'system_prompt_history', 'branch_system_prompt_history',
+    'trajectory_seeds',
+)
+
+
+def _sampling_run_fingerprint(seed, K, J, n_classes, label_chars, selected_indices,
+                              initial_requests, strategy, get_probs) -> dict:
+    """Everything that must match for a checkpoint to belong to this run.
+
+    Provider metadata is read before any call is made, and keys ending in '_path'
+    (e.g. time-stamped raw-log files) are ignored because they differ per start.
+    """
+    prompts = hashlib.sha256()
+    for request in initial_requests:
+        prompts.update(str(request.system_text or '').encode('utf-8') + b'\0')
+        prompts.update(str(request.user_text).encode('utf-8') + b'\0')
+    provider = {key: value for key, value in
+                dict(getattr(get_probs, 'martingale_sampling_metadata', {})).items()
+                if not str(key).endswith('_path')}
+    return {
+        'seed': int(seed), 'K': int(K), 'J': int(J), 'C': int(n_classes),
+        'label_chars': list(map(str, label_chars)),
+        'questions': [int(i) for i in selected_indices],
+        'question_prompts_sha256': prompts.hexdigest(),
+        'prompt_fingerprint': str(strategy.fingerprint),
+        'provider': json.dumps(provider, sort_keys=True, default=str),
+    }
+
+
+def _save_sampling_checkpoint(path, arrays, fingerprint, initial_logits, initial_probs, done):
+    """Write the checkpoint atomically: a crash while saving leaves the old file intact."""
+    tmp_path = f'{path}.tmp'
+    with open(tmp_path, 'wb') as handle:
+        np.savez(handle, **arrays, initial_logits=initial_logits, initial_probs=initial_probs,
+                 done=done, fingerprint=np.array(json.dumps(fingerprint, sort_keys=True)))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp_path, path)
+
+
+def _load_sampling_checkpoint(path, fingerprint):
+    """Return (arrays, initial_logits, initial_probs, done); refuse a checkpoint of another run."""
+    with np.load(path, allow_pickle=True) as saved:   # pickle: this project's own checkpoint
+        stored = json.loads(str(saved['fingerprint']))
+        changed = sorted(key for key in set(stored) | set(fingerprint)
+                         if stored.get(key) != fingerprint.get(key))
+        if changed:
+            raise ValueError(
+                f'Checkpoint {path} belongs to a different run (changed: {", ".join(changed)}). '
+                'Run the original command again to resume it, or delete the checkpoint '
+                '(or pass --overwrite) to start fresh.')
+        arrays = {key: saved[key] for key in _CHECKPOINT_ARRAYS}
+        return arrays, saved['initial_logits'], saved['initial_probs'], saved['done'].astype(bool)
+
+
 def run_martingale_sampling_check(
     get_probs: Callable[[List[str | RenderedPrompt]], Tuple[np.ndarray, np.ndarray]],
     n_classes: int,
@@ -102,6 +168,7 @@ def run_martingale_sampling_check(
     label_chars: Optional[List[str]] = None,
     J: int = 20,
     prompt_strategy=None,
+    checkpoint_path: Optional[str] = None,
 ) -> dict:
     """Run the exact local branching martingale-consistency experiment.
 
@@ -127,6 +194,15 @@ def run_martingale_sampling_check(
     ``prompt_strategy=None`` preserves the original strings passed to providers.
     Other strategies receive immutable histories and return explicit messages.
     The probability extraction and martingale calculation are not changed.
+
+    ``checkpoint_path`` (optional) makes long runs resumable. The function then
+    saves its progress after reading p_0 and after every finished trajectory.
+    If the file already exists, it must belong to the same run (seed, K, J,
+    questions, prompts, provider settings); the saved p_0 readings are reused
+    and finished trajectories are skipped. Because each trajectory's random
+    draws depend only on (seed, question, trajectory), a resumed run returns
+    exactly what an uninterrupted run with the same model readings returns.
+    Deleting the file is left to the caller, after the final results are saved.
     """
     if K < 1:
         raise ValueError("K must be at least 1.")
@@ -202,12 +278,53 @@ def run_martingale_sampling_check(
     except Exception:
         data_indices = selected_indices.astype(np.int32)
 
-    # p_0 is identical across replications for a question. Query it once and
-    # copy it into each independent trajectory, saving (R-1) calls per question.
-    initial_logits, initial_probs = evaluate(initial_requests)
+    fingerprint = _sampling_run_fingerprint(
+        seed, K, J, n_classes, label_chars, selected_indices, initial_requests, strategy, get_probs,
+    )
+    if checkpoint_path is not None and osp.exists(checkpoint_path):
+        restored, initial_logits, initial_probs, done = _load_sampling_checkpoint(
+            checkpoint_path, fingerprint)
+        logits, probs, labels = restored['logits'], restored['probs'], restored['labels']
+        branch_logits, branch_probs = restored['branch_logits'], restored['branch_probs']
+        expected_next, residuals = restored['expected_next'], restored['residuals']
+        error_l1, error_l2, error_max = restored['error_l1'], restored['error_l2'], restored['error_max']
+        prompt_history = restored['prompt_history']
+        branch_prompt_history = restored['branch_prompt_history']
+        system_prompt_history = restored['system_prompt_history']
+        branch_system_prompt_history = restored['branch_system_prompt_history']
+        trajectory_seeds = restored['trajectory_seeds']
+        if logger is not None:
+            logger.info(f'Resuming from checkpoint {checkpoint_path}: '
+                        f'{int(done.sum())} of {Q * J} trajectories already done; '
+                        'reusing the saved p_0 readings.')
+    else:
+        # p_0 is identical across replications for a question. Query it once and
+        # copy it into each independent trajectory, saving (R-1) calls per question.
+        initial_logits, initial_probs = evaluate(initial_requests)
+        done = np.zeros((Q, J), dtype=bool)
+
+    def save_checkpoint():
+        if checkpoint_path is None:
+            return
+        arrays = dict(
+            logits=logits, probs=probs, labels=labels, branch_logits=branch_logits,
+            branch_probs=branch_probs, expected_next=expected_next, residuals=residuals,
+            error_l1=error_l1, error_l2=error_l2, error_max=error_max,
+            prompt_history=prompt_history, branch_prompt_history=branch_prompt_history,
+            system_prompt_history=system_prompt_history,
+            branch_system_prompt_history=branch_system_prompt_history,
+            trajectory_seeds=trajectory_seeds,
+        )
+        _save_sampling_checkpoint(checkpoint_path, arrays, fingerprint,
+                                  initial_logits, initial_probs, done)
+
+    if not done.any():
+        save_checkpoint()   # keeps the p_0 readings even if the first trajectory fails
 
     for q in range(Q):
         for j in range(J):
+            if done[q, j]:
+                continue
             # SeedSequence makes the mapping explicit and stable: changing one
             # trajectory does not consume random numbers belonging to another.
             trajectory_seed = np.random.SeedSequence(
@@ -289,6 +406,9 @@ def run_martingale_sampling_check(
                 current_prompt = local_branch_prompts[selected_idx]
                 current_logits = local_branch_logits[selected_idx]
                 current_probs = local_branch_probs[selected_idx]
+
+            done[q, j] = True
+            save_checkpoint()
 
     centered_logits = logits - logits.mean(axis=-1, keepdims=True)
     safe_probs = np.clip(probs, 1e-300, 1.0)
