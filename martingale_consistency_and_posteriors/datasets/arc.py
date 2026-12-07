@@ -50,8 +50,15 @@ class ARCDataset(ClassificationDataset):
             noisy_level=noisy_level)
 
     def _format_prompt(self, sample: Dict[str, Any]) -> str:
+        labels = [
+            chr(ord('A') + int(label) - 1) if str(label).isdigit() else label
+            for label in sample['choices']['label']
+        ]
+        
         choices = '\n'.join(
-            [f'{label}) {text}' for text, label in zip(sample['choices']['text'], sample['choices']['label'])])
+            f'{label}) {text}' 
+             for text, label in zip(sample['choices']['text'], labels)
+        )
         return self.preamble.format(question=sample['question'], choices=choices)
 
     def __getitem__(self, index: int) -> Dict[str, Any]:
