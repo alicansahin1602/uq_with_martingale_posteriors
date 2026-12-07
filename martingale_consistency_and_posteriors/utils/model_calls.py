@@ -1244,7 +1244,7 @@ def _build_local_hf_martingale_sampling_provider(
     model,
     tokenizer,
     label_chars: List[str],
-    temperature: float = 0.5,
+    temperature: float = 1,
     raw_log_path: Optional[str] = None,
     log_top_k: int = 20,
     prompt_rep: int = 1,
