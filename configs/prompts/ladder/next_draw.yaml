@@ -1,0 +1,14 @@
+# V4 = V1 (../labels.yaml) with a predictive task instead of "select the single best answer".
+# One change: both task sentences (system prompt and the question's first line).
+# The model's next-token distribution is then literally its prediction of the next draw,
+# so learning from the draws like a Polya urn is the coherent (martingale) behaviour.
+prompt_cfg:
+    strategy: task_framed
+    history_format: labels
+    treatment: summary_neutral
+    params:
+        system_task: >-
+            You are a multiple-choice question answering assistant. The history lists answer
+            labels drawn at random from your own answer distribution for this question.
+            Give the label you predict for the next random draw.
+        user_task: Return the label you predict for the next random draw for the question below.

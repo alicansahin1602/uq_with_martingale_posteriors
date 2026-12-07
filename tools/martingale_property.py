@@ -62,6 +62,7 @@ from martingale_consistency_and_posteriors import (
 )
 import os
 from dotenv import load_dotenv, find_dotenv
+from martingale_consistency_and_posteriors.utils.prompt_strategies import build_prompt_strategy
 
 
 # ---------------------------------------------------------------------------
@@ -74,6 +75,10 @@ def parse_args():
     )
     p.add_argument("--config", required=True,
                    help="Config file for the model to evaluate.")
+    p.add_argument('--prompt-config', help='Optional YAML with a prompt_cfg block (sampling only).')
+    p.add_argument('--overwrite', action='store_true',
+                   help='Allow replacing existing results in the output directory; for sampling runs '
+                        'this also discards a saved checkpoint instead of resuming from it.')
     p.add_argument("--work-dir", "-w", required=True,
                    help="Root directory for outputs.")
     p.add_argument("--seed", type=int, default=42)
@@ -100,6 +105,11 @@ def parse_args():
                    help="'iterative': one call per step (existing); "
                         "'sampling': use sampling for probability estimation.")
 
+    p.add_argument("--prompt-rep", type=int, default=None,
+                   help="Sampling mode only: separate scoring calls per prompt; their label "
+                        "probabilities are averaged to reduce scoring noise (overrides "
+                        "api_model.prompt_rep in config; default 1 = one call, unchanged).")
+
     p.add_argument("--J", type=int, default=1,
                    help="Number of independent trajectories (full K-step runs) per question, "
                         "each restarted fresh from the initial prompt. J>1 estimates the "
@@ -121,10 +131,68 @@ def parse_args():
 # ---------------------------------------------------------------------------
 
 def _build_work_dir(root: str, cfg_path: str, method: str) -> str:
+    """Use the same flat output layout for every prompt strategy."""
     # 'configs/arc_c_qwen2_7b/lora_arc_c_qwen2_7b.yaml'
     # -> '<root>/arc_c_qwen2_7b/martingale_check'
     folder = osp.basename(osp.dirname(cfg_path))
     return osp.join(root, folder, "martingale_check", method)
+
+
+def load_local_model(api_cfg, device):
+    """Load a local Hugging Face model and tokenizer (api_model.provider: huggingface)."""
+    model, tokenizer = get_model_and_tokenizer(
+        model_name_or_path=api_cfg.model_name,
+        model_cfg=api_cfg.model_cfg,
+        tokenizer_cfg=api_cfg.tokenizer_cfg,
+        special_tokens=api_cfg.special_tokens,
+        device=device,
+    )
+    model.eval()
+    return model, tokenizer
+
+
+def build_sampling_provider(api_cfg, label_chars, raw_log_path, prompt_rep,
+                            model=None, tokenizer=None, logger=None):
+    """Sampling-mode get_probs for api_model.provider (openai | deepseek | huggingface).
+
+    Used by main() and by tools/history_probe.py, so both score prompts the same way.
+    """
+    provider = api_cfg.provider.lower()
+    if provider == "openai":
+        return _build_openai_martingale_sampling_provider(
+            model_name=api_cfg.model_name,
+            label_chars=label_chars,
+            api=os.getenv("OPENAI_API_KEY"),
+            raw_log_path=raw_log_path,
+            prompt_rep=prompt_rep,
+            reasoning_effort=api_cfg.get("reasoning_effort"),
+            max_completion_tokens=api_cfg.get("max_completion_tokens", 1),
+        )
+    if provider == "deepseek":
+        return _build_deepseek_martingale_sampling_provider(
+            model_name=api_cfg.model_name,
+            label_chars=label_chars,
+            api=os.getenv("DEEPSEEK_API_KEY"),
+            raw_log_path=raw_log_path,
+            prompt_rep=prompt_rep,
+        )
+    if provider == "huggingface":
+        if prompt_rep > 1 and logger is not None:
+            logger.warning("Local next-token scoring is deterministic: repeated forward passes "
+                           "normally agree exactly, so prompt_rep > 1 only adds compute.")
+        return _build_local_hf_martingale_sampling_provider(
+            model_name=api_cfg.model_name,
+            model=model,
+            tokenizer=tokenizer,
+            label_chars=label_chars,
+            raw_log_path=raw_log_path,
+            prompt_rep=prompt_rep,
+        )
+    raise ValueError(
+        "Sampling mode is only supported for OpenAI, DeepSeek, and "
+        f"Hugging Face providers, not '{provider}'."
+    )
+
 
 # ---------------------------------------------------------------------------
 # Main
@@ -141,8 +209,25 @@ def main():
 
     # Load and optionally patch config
     cfg = mmengine.Config.fromfile(args.config)
+    if args.prompt_config:
+        prompt_file = mmengine.Config.fromfile(args.prompt_config)
+        if set(prompt_file) != {'prompt_cfg'}:
+            raise ValueError('--prompt-config must contain only a prompt_cfg block.')
+        cfg.prompt_cfg = prompt_file.prompt_cfg
     if args.cfg_options:
         cfg.merge_from_dict(args.cfg_options)
+    # Reject unsupported settings before dataset downloads, keys, or model loading.
+    prompt_strategy = build_prompt_strategy(cfg.get('prompt_cfg'))
+    if args.mode != 'sampling' and not prompt_strategy.is_legacy:
+        raise ValueError('New prompt strategies require --mode sampling; iterative is unchanged.')
+    cfg.prompt_cfg = prompt_strategy.config
+    # Repeated scoring: CLI overrides the config; 1 keeps the original single call per prompt.
+    prompt_rep = (args.prompt_rep if args.prompt_rep is not None
+                  else (cfg.get('api_model') or {}).get('prompt_rep', 1))
+    if isinstance(prompt_rep, bool) or not isinstance(prompt_rep, int) or prompt_rep < 1:
+        raise ValueError('--prompt-rep / api_model.prompt_rep must be a positive integer.')
+    if args.mode != 'sampling' and prompt_rep != 1:
+        raise ValueError('--prompt-rep requires --mode sampling; iterative mode is unchanged.')
 
     if args.test_run:
         args.K = 3
@@ -155,6 +240,14 @@ def main():
 
     method = args.mode  # 'iterative' | 'sampling'
     work_dir = _build_work_dir(args.work_dir, args.config, method)
+    # Iterative results append separate seed entries; leave that existing behavior alone.
+    result_path = osp.join(work_dir, 'martingale_sampling_results.npz')
+    if method == 'sampling' and osp.exists(result_path) and not args.overwrite:
+        raise FileExistsError('Results already exist. Choose another --work-dir or pass --overwrite.')
+    # Sampling runs save progress after every trajectory; running the same command again resumes.
+    checkpoint_path = osp.join(work_dir, 'martingale_sampling_checkpoint.npz')
+    if method == 'sampling' and args.overwrite and osp.exists(checkpoint_path):
+        os.remove(checkpoint_path)   # --overwrite starts fresh
     mmengine.mkdir_or_exist(work_dir)
 
     logger = setup_logger(
@@ -166,7 +259,7 @@ def main():
 
     logger.info(
         f"K={args.K}  n_samples={args.n_samples}  "
-        f"seed={args.seed}  split={args.split}"
+        f"seed={args.seed}  split={args.split}  prompt_rep={prompt_rep}"
     )
 
     # Build provider and dataset — dispatch on whether api_model is present
@@ -196,52 +289,22 @@ def main():
     n_api_samples = args.n_api_samples or api_cfg.get("n_api_samples", 30)
 
     ## Open-source models run locally: load the model & tokenizer once for both modes
+    model = tokenizer = None
     if provider == "huggingface":
-        model, tokenizer = get_model_and_tokenizer(
-            model_name_or_path=api_cfg.model_name,
-            model_cfg=api_cfg.model_cfg,
-            tokenizer_cfg=api_cfg.tokenizer_cfg,
-            special_tokens=api_cfg.special_tokens,
-            device=device,
-        )
-        model.eval()
+        model, tokenizer = load_local_model(api_cfg, device)
         ## Local forward passes can be batched (default 1 keeps the old behaviour)
         batch_size = api_cfg.get("batch_size", None)
         logger.info(f"Local HuggingFace model: {api_cfg.model_name} on {device}")
 
     if args.mode == "sampling":
-        if provider == "openai":
-            get_probs = _build_openai_martingale_sampling_provider(
-                model_name=api_cfg.model_name,
-                label_chars=label_chars,
-                #use_logprobs=api_cfg.get("use_logprobs", False),
-                #n_api_samples=n_api_samples,
-                api=os.getenv("OPENAI_API_KEY"),
-                raw_log_path=osp.join(work_dir, f"raw_direct_query_responses_{timestamp}.jsonl"),
-            )
-        elif provider == "deepseek":
-            get_probs = _build_deepseek_martingale_sampling_provider(
-                model_name=api_cfg.model_name,
-                label_chars=label_chars,
-                #use_logprobs=api_cfg.get("use_logprobs", False),
-                #n_api_samples=n_api_samples,
-                api=os.getenv("DEEPSEEK_API_KEY"),
-                raw_log_path=osp.join(work_dir, f"raw_direct_query_responses_{timestamp}.jsonl"),
-            )
-        elif provider == 'huggingface':
-            get_probs = _build_local_hf_martingale_sampling_provider(
-                model_name=api_cfg.model_name,
-                model=model,
-                tokenizer=tokenizer,
-                label_chars=label_chars,
-                raw_log_path=osp.join(work_dir, f"raw_direct_query_responses_{timestamp}.jsonl"),
-            )
-
-        else:
-            raise ValueError(
-                "Sampling mode is only supported for OpenAI, DeepSeek, and "
-                f"Hugging Face providers, not '{provider}'."
-            )
+        if prompt_rep > 1:
+            logger.info(f"Each prompt is scored {prompt_rep} times; label probabilities are averaged "
+                        f"(about {prompt_rep}x the scoring calls).")
+        get_probs = build_sampling_provider(
+            api_cfg, label_chars,
+            raw_log_path=osp.join(work_dir, f"raw_direct_query_responses_{timestamp}.jsonl"),
+            prompt_rep=prompt_rep, model=model, tokenizer=tokenizer, logger=logger,
+        )
 
     else:
         if provider == "openai":
@@ -252,6 +315,7 @@ def main():
                 n_api_samples=n_api_samples,
                 api=os.getenv("OPENAI_API_KEY"),
                 raw_log_path=osp.join(work_dir, f"raw_direct_query_responses_{timestamp}.jsonl"),
+                reasoning_effort=api_cfg.get("reasoning_effort"),
             )
         elif provider == "deepseek":
             get_probs = _build_deepseek_provider(
@@ -330,8 +394,13 @@ def main():
             logger=logger,
             label_chars=label_chars,
             J=args.J,
-            seed =args.seed
+            seed=args.seed,
+            prompt_strategy=prompt_strategy,
+            checkpoint_path=checkpoint_path,
         )
+        if args.prompt_config:
+            # e.g. 'labels_sampling_aware_no_flip'; read by tools/update_rule.py and tools/prompt_ladder.py
+            result["metadata"]["prompt_name"] = osp.splitext(osp.basename(args.prompt_config))[0]
     else:
         result = run_martingale_check(
             get_probs=get_probs,
@@ -355,6 +424,9 @@ def main():
         else result["distributions"]
     )
     metrics = compute_martingale_metrics(dists_for_metrics, result["true_labels"])
+    accuracy_text = (f"{metrics['accuracy_at_p0']:.4f}"
+                     if np.isfinite(metrics['accuracy_at_p0'])
+                     else 'N/A (no unique ground-truth answers)')
 
     # Log summary
     N = result["distributions"].shape[0]
@@ -363,7 +435,7 @@ def main():
     logger.info(f"Martingale Property Check ({args.mode.upper()}) — Summary")
     logger.info(f"  Questions evaluated : {N}")
     logger.info(f"  Trajectories (J)    : {J_actual}")
-    logger.info(f"  Accuracy at p0      : {metrics['accuracy_at_p0']:.4f}")
+    logger.info(f"  Accuracy at p0      : {accuracy_text}")
     if args.mode != "retrieval":
         logger.info(f"  Iterations (K)      : {args.K}")
         logger.info(f"  Mean TV drift       : {metrics['mean_tv']:.4f}  "
@@ -420,10 +492,12 @@ def main():
             result = result,
             logger=logger
         )
+        if osp.exists(checkpoint_path):
+            os.remove(checkpoint_path)   # the final results now hold everything
 
     print(f"\n[martingale_property] Completed.")
     print(f"  Output              : {out_path}")
-    print(f"  Accuracy at p0      : {metrics['accuracy_at_p0']:.4f}")
+    print(f"  Accuracy at p0      : {accuracy_text}")
     print(f"  Mean TV drift       : {metrics['mean_tv']:.4f}")
     print(f"  Pass rate (TV<0.05) : {metrics['pass_rate_tv_005']:.4f}")
     print(f"  Pass rate (TV<0.10) : {metrics['pass_rate_tv_010']:.4f}")

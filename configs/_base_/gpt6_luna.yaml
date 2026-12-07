@@ -1,0 +1,9 @@
+api_model:
+    provider: "openai"
+    model_name: "gpt-6-luna"
+    use_logprobs: true
+    n_api_samples: null
+    # Required for temperature/top_logprobs scoring; this is a string, not null.
+    reasoning_effort: "none"
+    # Allow the response to finish; only the first output position is scored.
+    max_completion_tokens: 16

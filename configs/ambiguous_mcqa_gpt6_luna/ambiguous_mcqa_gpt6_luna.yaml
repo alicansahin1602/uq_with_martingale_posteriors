@@ -1,0 +1,4 @@
+_base_: ['../_base_/ambiguous_mcqa.yaml', '../_base_/gpt6_luna.yaml', '../_base_/misc.yaml']
+
+process_preds:
+    npz_file: "ambiguous_mcqa.npz"

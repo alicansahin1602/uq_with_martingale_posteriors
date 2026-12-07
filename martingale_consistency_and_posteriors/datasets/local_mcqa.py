@@ -17,6 +17,8 @@ class LocalMCQADataset(ClassificationDataset):
 
     Relative paths are resolved against the repository root, not the caller's
     working directory. Option order is preserved across all calls and models.
+    With ``allow_unlabeled=True``, an explicit null answer_key means no unique
+    ground truth and becomes label -1. Other annotations never enter prompts.
     """
 
     preamble = (
@@ -36,6 +38,7 @@ class LocalMCQADataset(ClassificationDataset):
         add_space: bool = True,
         subset_size: Optional[int] = None,
         noisy_level: Optional[float] = None,
+        allow_unlabeled: bool = False,
     ):
         if not 2 <= n_labels <= 26:
             raise ValueError('n_labels must be between 2 and 26.')
@@ -57,6 +60,8 @@ class LocalMCQADataset(ClassificationDataset):
             question = record.get('question')
             choices = record.get('choices')
             answer_key = record.get('answer_key')
+            if 'answer_key' not in record:
+                raise ValueError(f'Row {index}: answer_key is required (use null explicitly if unknown).')
             if not isinstance(question, str) or not question.strip():
                 raise ValueError(f'Row {index}: question must be non-empty text.')
             if (
@@ -66,12 +71,13 @@ class LocalMCQADataset(ClassificationDataset):
                 raise ValueError(f'Row {index}: expected {n_labels} non-empty choices.')
             if len({c.strip() for c in choices}) != n_labels:
                 raise ValueError(f'Row {index}: choices must be distinct.')
-            if answer_key not in labels:
+            unlabeled = answer_key is None and allow_unlabeled
+            if not unlabeled and answer_key not in labels:
                 raise ValueError(f'Row {index}: answer_key must be one of {labels}.')
             rows.append({
                 'question': question.strip(),
                 'choices': [c.strip() for c in choices],
-                'label': labels.index(answer_key),
+                'label': -1 if unlabeled else labels.index(answer_key),
                 'row_id': index,
             })
 
@@ -90,7 +96,7 @@ class LocalMCQADataset(ClassificationDataset):
             for label, text in zip(self.label_chars, sample['choices'])
         )
         label = int(sample['label'])
-        if self.label_ptb is not None:
+        if self.label_ptb is not None and label >= 0:
             label = self.label_ptb.process_label(index, label)
         return {
             'prompt': self.preamble.format(question=sample['question'], choices=choices),

@@ -1,10 +1,16 @@
 from copy import deepcopy
 from typing import List, Callable, Optional, Tuple
+import hashlib
+import json
+import os
 import re
 import transformers
 import numpy as np
 import mmengine
 import os.path as osp
+from .prompt_types import HistoryState, PromptContext, RenderedPrompt
+from .prompt_strategies import build_prompt_strategy, insert_legacy_history
+from .model_calls import extract_choice_labels
 
 
 _ANSWER_SUFFIX = "\nAnswer:"
@@ -28,22 +34,12 @@ def _insert_prev_answers(initial_prompt: str, prev_labels: List[str]) -> str:
         Your previous answers were: A, C, B
         Answer:
     """
-    if not prev_labels:
-        return initial_prompt
-    
-    if not initial_prompt.endswith(_ANSWER_SUFFIX):
-        raise ValueError(
-            f"Prompt does not end with '{_ANSWER_SUFFIX}'. "
-            "Check that the dataset preamble is unchanged."
-        )
-    body = initial_prompt[: -len(_ANSWER_SUFFIX)]
-    history = ", ".join(prev_labels)
-    return f"{body}\nYour prior answers in previous steps to this specific question were: {history}{_ANSWER_SUFFIX}"
+    return insert_legacy_history(initial_prompt, prev_labels)
 
 
 def _call_martingale_sampling_get_probs(
-    get_probs: Callable[[List[str]], Tuple[np.ndarray, np.ndarray]],
-    prompts: List[str],
+    get_probs: Callable[[List[str | RenderedPrompt]], Tuple[np.ndarray, np.ndarray]],
+    prompts: List[str | RenderedPrompt],
     n_classes: int,
     batch_size: int,
 ) -> Tuple[np.ndarray, np.ndarray]:
@@ -96,8 +92,71 @@ def _call_martingale_sampling_get_probs(
     return logits, probs
 
 
+# ---------------------------------------------------------------------------
+# Checkpoints for long sampling runs
+# ---------------------------------------------------------------------------
+# Per-trajectory arrays that a checkpoint stores; together with p_0 and the
+# done mask they are everything the sampling loop writes.
+_CHECKPOINT_ARRAYS = (
+    'logits', 'probs', 'labels', 'branch_logits', 'branch_probs', 'expected_next',
+    'residuals', 'error_l1', 'error_l2', 'error_max', 'prompt_history',
+    'branch_prompt_history', 'system_prompt_history', 'branch_system_prompt_history',
+    'trajectory_seeds',
+)
+
+
+def _sampling_run_fingerprint(seed, K, J, n_classes, label_chars, selected_indices,
+                              initial_requests, strategy, get_probs) -> dict:
+    """Everything that must match for a checkpoint to belong to this run.
+
+    Provider metadata is read before any call is made, and keys ending in '_path'
+    (e.g. time-stamped raw-log files) are ignored because they differ per start.
+    """
+    prompts = hashlib.sha256()
+    for request in initial_requests:
+        prompts.update(str(request.system_text or '').encode('utf-8') + b'\0')
+        prompts.update(str(request.user_text).encode('utf-8') + b'\0')
+    provider = {key: value for key, value in
+                dict(getattr(get_probs, 'martingale_sampling_metadata', {})).items()
+                if not str(key).endswith('_path')}
+    return {
+        'seed': int(seed), 'K': int(K), 'J': int(J), 'C': int(n_classes),
+        'label_chars': list(map(str, label_chars)),
+        'questions': [int(i) for i in selected_indices],
+        'question_prompts_sha256': prompts.hexdigest(),
+        'prompt_fingerprint': str(strategy.fingerprint),
+        'provider': json.dumps(provider, sort_keys=True, default=str),
+    }
+
+
+def _save_sampling_checkpoint(path, arrays, fingerprint, initial_logits, initial_probs, done):
+    """Write the checkpoint atomically: a crash while saving leaves the old file intact."""
+    tmp_path = f'{path}.tmp'
+    with open(tmp_path, 'wb') as handle:
+        np.savez(handle, **arrays, initial_logits=initial_logits, initial_probs=initial_probs,
+                 done=done, fingerprint=np.array(json.dumps(fingerprint, sort_keys=True)))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp_path, path)
+
+
+def _load_sampling_checkpoint(path, fingerprint):
+    """Return (arrays, initial_logits, initial_probs, done); refuse a checkpoint of another run."""
+    with np.load(path, allow_pickle=True) as saved:   # pickle: this project's own checkpoint
+        stored = json.loads(str(saved['fingerprint']))
+        changed = sorted(key for key in set(stored) | set(fingerprint)
+                         if stored.get(key) != fingerprint.get(key))
+        if changed:
+            raise ValueError(
+                f'Checkpoint {path} belongs to a different run (changed: {", ".join(changed)}). '
+                'Run the original command again to resume it, or delete the checkpoint '
+                '(or pass --overwrite) to start fresh.')
+        arrays = {key: saved[key] for key in _CHECKPOINT_ARRAYS}
+        return arrays, saved['initial_logits'], saved['initial_probs'], saved['done'].astype(bool)
+
+
 def run_martingale_sampling_check(
-    get_probs: Callable[[List[str]], Tuple[np.ndarray, np.ndarray]],
+    get_probs: Callable[[List[str | RenderedPrompt]], Tuple[np.ndarray, np.ndarray]],
     n_classes: int,
     dataset,
     rng: np.random.Generator,
@@ -108,6 +167,8 @@ def run_martingale_sampling_check(
     logger=None,
     label_chars: Optional[List[str]] = None,
     J: int = 20,
+    prompt_strategy=None,
+    checkpoint_path: Optional[str] = None,
 ) -> dict:
     """Run the exact local branching martingale-consistency experiment.
 
@@ -129,6 +190,19 @@ def run_martingale_sampling_check(
     per-(question, replication) seeds, residuals, scalar residual norms,
     entropy, centred logits, and JSD from the initial distribution are also
     retained for reproducibility and downstream plotting.
+
+    ``prompt_strategy=None`` preserves the original strings passed to providers.
+    Other strategies receive immutable histories and return explicit messages.
+    The probability extraction and martingale calculation are not changed.
+
+    ``checkpoint_path`` (optional) makes long runs resumable. The function then
+    saves its progress after reading p_0 and after every finished trajectory.
+    If the file already exists, it must belong to the same run (seed, K, J,
+    questions, prompts, provider settings); the saved p_0 readings are reused
+    and finished trajectories are skipped. Because each trajectory's random
+    draws depend only on (seed, question, trajectory), a resumed run returns
+    exactly what an uninterrupted run with the same model readings returns.
+    Deleting the file is left to the caller, after the final results are saved.
     """
     if K < 1:
         raise ValueError("K must be at least 1.")
@@ -142,8 +216,11 @@ def run_martingale_sampling_check(
         label_chars = [chr(ord("A") + i) for i in range(n_classes)]
     if len(label_chars) != n_classes or len(set(label_chars)) != n_classes:
         raise ValueError("label_chars must contain one unique label per class.")
+    strategy = prompt_strategy or build_prompt_strategy()
 
     Q = min(n_samples, len(dataset)) if n_samples is not None else len(dataset)
+    if Q < 1:
+        raise ValueError('At least one question must be selected.')
     selected_indices = rng.choice(len(dataset), size=Q, replace=False)
 
     logits = np.zeros((Q, J, K, n_classes), dtype=np.float64)
@@ -162,16 +239,36 @@ def run_martingale_sampling_check(
     branch_prompt_history = np.empty(
         (Q, J, max(K - 1, 0), n_classes), dtype=object
     )
+    system_prompt_history = np.empty((Q, J, K), dtype=object)
+    branch_system_prompt_history = np.empty_like(branch_prompt_history)
+    valid_class_masks = np.zeros((Q, n_classes), dtype=bool)
     trajectory_seeds = np.zeros((Q, J), dtype=np.uint64)
     true_labels = np.zeros(Q, dtype=np.int32)
     input_texts: List[str] = []
     initial_prompts: List[str] = []
+    valid_label_lists = []
+    initial_requests = []
 
     for q, dataset_idx in enumerate(selected_indices):
         sample = dataset[int(dataset_idx)]
         initial_prompts.append(sample["prompt"])
         input_texts.append(sample["prompt"])
         true_labels[q] = int(sample["label"])
+        valid_labels = tuple(extract_choice_labels(sample['prompt']))
+        if not set(valid_labels).issubset(label_chars):
+            raise ValueError('Dataset choices are not supported by label_chars.')
+        valid_label_lists.append(valid_labels)
+        valid_class_masks[q] = [label in valid_labels for label in label_chars]
+        initial_requests.append(strategy.render(PromptContext(
+            sample['prompt'], valid_labels, probability_labels=tuple(label_chars),
+        )))
+
+    def evaluate(requests):
+        """Keep legacy string-only callers working; new providers accept messages."""
+        provider_inputs = [r.user_text for r in requests] if strategy.is_legacy else requests
+        return _call_martingale_sampling_get_probs(
+            get_probs, provider_inputs, n_classes, batch_size,
+        )
 
     try:
         all_row_ids = dataset.get_data_indices()
@@ -181,14 +278,53 @@ def run_martingale_sampling_check(
     except Exception:
         data_indices = selected_indices.astype(np.int32)
 
-    # p_0 is identical across replications for a question. Query it once and
-    # copy it into each independent trajectory, saving (R-1) calls per question.
-    initial_logits, initial_probs = _call_martingale_sampling_get_probs(
-        get_probs, initial_prompts, n_classes, batch_size
+    fingerprint = _sampling_run_fingerprint(
+        seed, K, J, n_classes, label_chars, selected_indices, initial_requests, strategy, get_probs,
     )
+    if checkpoint_path is not None and osp.exists(checkpoint_path):
+        restored, initial_logits, initial_probs, done = _load_sampling_checkpoint(
+            checkpoint_path, fingerprint)
+        logits, probs, labels = restored['logits'], restored['probs'], restored['labels']
+        branch_logits, branch_probs = restored['branch_logits'], restored['branch_probs']
+        expected_next, residuals = restored['expected_next'], restored['residuals']
+        error_l1, error_l2, error_max = restored['error_l1'], restored['error_l2'], restored['error_max']
+        prompt_history = restored['prompt_history']
+        branch_prompt_history = restored['branch_prompt_history']
+        system_prompt_history = restored['system_prompt_history']
+        branch_system_prompt_history = restored['branch_system_prompt_history']
+        trajectory_seeds = restored['trajectory_seeds']
+        if logger is not None:
+            logger.info(f'Resuming from checkpoint {checkpoint_path}: '
+                        f'{int(done.sum())} of {Q * J} trajectories already done; '
+                        'reusing the saved p_0 readings.')
+    else:
+        # p_0 is identical across replications for a question. Query it once and
+        # copy it into each independent trajectory, saving (R-1) calls per question.
+        initial_logits, initial_probs = evaluate(initial_requests)
+        done = np.zeros((Q, J), dtype=bool)
+
+    def save_checkpoint():
+        if checkpoint_path is None:
+            return
+        arrays = dict(
+            logits=logits, probs=probs, labels=labels, branch_logits=branch_logits,
+            branch_probs=branch_probs, expected_next=expected_next, residuals=residuals,
+            error_l1=error_l1, error_l2=error_l2, error_max=error_max,
+            prompt_history=prompt_history, branch_prompt_history=branch_prompt_history,
+            system_prompt_history=system_prompt_history,
+            branch_system_prompt_history=branch_system_prompt_history,
+            trajectory_seeds=trajectory_seeds,
+        )
+        _save_sampling_checkpoint(checkpoint_path, arrays, fingerprint,
+                                  initial_logits, initial_probs, done)
+
+    if not done.any():
+        save_checkpoint()   # keeps the p_0 readings even if the first trajectory fails
 
     for q in range(Q):
         for j in range(J):
+            if done[q, j]:
+                continue
             # SeedSequence makes the mapping explicit and stable: changing one
             # trajectory does not consume random numbers belonging to another.
             trajectory_seed = np.random.SeedSequence(
@@ -196,9 +332,9 @@ def run_martingale_sampling_check(
             ).generate_state(1, dtype=np.uint64)[0]
             trajectory_seeds[q, j] = trajectory_seed
             trajectory_rng = np.random.default_rng(trajectory_seed)
-            history: List[str] = []
+            history = HistoryState()
 
-            current_prompt = initial_prompts[q]
+            current_prompt = initial_requests[q]
             current_logits = initial_logits[q]
             current_probs = initial_probs[q]
 
@@ -213,30 +349,41 @@ def run_martingale_sampling_check(
                 # selected at t-1; no duplicate provider request is necessary.
                 logits[q, j, k] = current_logits
                 probs[q, j, k] = current_probs
-                prompt_history[q, j, k] = current_prompt
+                prompt_history[q, j, k] = current_prompt.user_text
+                system_prompt_history[q, j, k] = current_prompt.system_text
 
                 if k == K - 1:
                     break
 
                 # Every branch starts from this exact history and differs only
                 # in the single hypothetical label appended to it.
-                local_branch_prompts = [
-                    _insert_prev_answers(
-                        initial_prompts[q], history + [label_chars[y]]
-                    )
-                    for y in range(n_classes)
-                ]
-                local_branch_logits, local_branch_probs = (
-                    _call_martingale_sampling_get_probs(
-                        get_probs,
-                        local_branch_prompts,
-                        n_classes,
-                        batch_size,
-                    )
-                )
+                # Legacy retains even its zero-weight absent-label queries. New
+                # strategies skip absent choices (e.g. E in an A-D ARC question).
+                branch_indices = (list(range(n_classes)) if strategy.is_legacy
+                                  else np.flatnonzero(valid_class_masks[q]).tolist())
+                if not strategy.is_legacy and np.any(current_probs[~valid_class_masks[q]] != 0):
+                    raise ValueError('Provider assigned probability to an absent answer choice.')
+                child_histories = {
+                    y: history.advance(label_chars[y], current_probs) for y in branch_indices
+                }
+                local_branch_prompts = {
+                    y: strategy.render(PromptContext(
+                        initial_prompts[q], valid_label_lists[q], child_histories[y],
+                        tuple(label_chars),
+                    )) for y in branch_indices
+                }
+                child_logits, child_probs = evaluate(list(local_branch_prompts.values()))
+                local_branch_logits = np.zeros((n_classes, n_classes))
+                local_branch_probs = np.zeros((n_classes, n_classes))
+                local_branch_logits[branch_indices] = child_logits
+                local_branch_probs[branch_indices] = child_probs
                 branch_logits[q, j, k] = local_branch_logits
                 branch_probs[q, j, k] = local_branch_probs
-                branch_prompt_history[q, j, k] = local_branch_prompts
+                branch_prompt_history[q, j, k] = ''
+                branch_system_prompt_history[q, j, k] = ''
+                for y, request in local_branch_prompts.items():
+                    branch_prompt_history[q, j, k, y] = request.user_text
+                    branch_system_prompt_history[q, j, k, y] = request.system_text
 
                 # Weight every hypothetical continuation by p_t for the local
                 # residual, then draw the actual continuation from p_t below.
@@ -251,15 +398,17 @@ def run_martingale_sampling_check(
                 selected_idx = int(
                     trajectory_rng.choice(n_classes, p=current_probs)
                 )
-                #selected_idx = int(np.argmax(current_probs))
                 labels[q, j, k] = selected_idx
-                history.append(label_chars[selected_idx])
+                history = child_histories[selected_idx]
 
                 # Continue only the sampled branch and reuse its already
                 # evaluated distribution/logit-equivalent scores.
                 current_prompt = local_branch_prompts[selected_idx]
                 current_logits = local_branch_logits[selected_idx]
                 current_probs = local_branch_probs[selected_idx]
+
+            done[q, j] = True
+            save_checkpoint()
 
     centered_logits = logits - logits.mean(axis=-1, keepdims=True)
     safe_probs = np.clip(probs, 1e-300, 1.0)
@@ -290,7 +439,16 @@ def run_martingale_sampling_check(
             "K": int(K),
             "C": int(n_classes),
             "label_chars": list(label_chars),
-            "prompt_history_template": "<initial prompt body>\\nYour previous answers: <comma-separated labels>\\nAnswer:",
+            "prompt_history_template": (
+                '<initial prompt body>\\nYour prior answers in previous steps to this specific '
+                'question were: <comma-separated labels>\\nAnswer:'
+                if strategy.is_legacy else 'See prompt_cfg and exact saved message histories.'
+            ),
+            "prompt_cfg": strategy.config,
+            "prompt_strategy_version": strategy.version,
+            "prompt_fingerprint": strategy.fingerprint,
+            "absent_branch_policy": ('legacy queries' if strategy.is_legacy
+                                     else 'not queried; zero arrays and empty message strings'),
             "sampling_rule": "numpy.random.Generator.choice(C, p=p_t)",
             "dtype": str(probs.dtype),
         }
@@ -323,6 +481,9 @@ def run_martingale_sampling_check(
         "trajectory_seeds": trajectory_seeds,
         "prompt_history": prompt_history,
         "branch_prompt_history": branch_prompt_history,
+        "system_prompt_history": system_prompt_history,
+        "branch_system_prompt_history": branch_system_prompt_history,
+        "valid_class_mask": valid_class_masks,
         "metadata": metadata,
     }
 
@@ -478,7 +639,9 @@ def compute_martingale_sampling_metrics(result: dict) -> dict:
     accuracy_at_p0 = None
     if true_labels is not None:
         true_labels = np.asarray(true_labels)
-        accuracy_at_p0 = float((initial_probs.argmax(axis=-1) == true_labels).mean())
+        labeled = true_labels >= 0
+        accuracy_at_p0 = (float((initial_probs.argmax(axis=-1)[labeled] == true_labels[labeled]).mean())
+                          if labeled.any() else float('nan'))
 
     return {
         "mean_error_l1": float(error_l1.mean()),
@@ -502,7 +665,7 @@ def compute_martingale_metrics(distributions: np.ndarray, true_labels: np.ndarra
     Parameters
     ----------
     distributions : (N, K+1, C)
-    true_labels   : (N,)
+    true_labels   : (N,), with -1 for questions without a unique gold answer.
 
     Returns
     -------
@@ -526,9 +689,12 @@ def compute_martingale_metrics(distributions: np.ndarray, true_labels: np.ndarra
     # Variance of each class probability across iterations (per question)
     class_variance = p_iter.var(axis=1)                          # (N, C)
 
-    # Greedy accuracy on the initial prediction
+    # Ambiguous items have label -1: do not turn unavailable accuracy into 0%.
     pred_labels = p0.argmax(axis=-1)
-    accuracy = float((pred_labels == true_labels).mean())
+    true_labels = np.asarray(true_labels)
+    labeled = true_labels >= 0
+    accuracy = (float((pred_labels[labeled] == true_labels[labeled]).mean())
+                if labeled.any() else float('nan'))
 
     return {
         # Scalar summaries

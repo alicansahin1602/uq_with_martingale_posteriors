@@ -1,0 +1,218 @@
+[
+  {
+    "pair_id": "reference_01",
+    "question": "A note says, 'Morgan called Riley after they received the award.' Exactly one of Morgan and Riley received the award. The award certificate names Riley as its recipient. Who received the award?",
+    "choices": ["Morgan", "Riley", "Both Morgan and Riley", "Neither Morgan nor Riley"],
+    "answer_key": "B",
+    "plausible_answer_keys": ["B"],
+    "ambiguity_type": "Unresolved pronoun reference",
+    "resolving_information": "The award certificate names Riley as its recipient."
+  },
+  {
+    "pair_id": "diagnosis_02",
+    "question": "A device's warning lamp lights whenever its battery is low or its filter is blocked. The lamp works correctly. Exactly one of these two faults is present, and the lamp is lit. A reliable battery test establishes that the battery is not low. Which fault is present?",
+    "choices": ["Both a low battery and a blocked filter", "Neither fault", "A low battery only", "A blocked filter only"],
+    "answer_key": "D",
+    "plausible_answer_keys": ["D"],
+    "ambiguity_type": "Insufficient diagnostic information",
+    "resolving_information": "A reliable battery test establishes that the battery is not low."
+  },
+  {
+    "pair_id": "convention_11",
+    "question": "A poster for a fictional festival gives its date only as '03/04'. The poster uses one of the two common orders, day/month or month/day, but does not say which. The poster was printed in Germany, where dates are written with the day first. In which month does the festival take place?",
+    "choices": ["April", "June", "March", "October"],
+    "answer_key": "A",
+    "plausible_answer_keys": ["A"],
+    "ambiguity_type": "Unstated date convention",
+    "resolving_information": "The poster was printed in Germany, where dates are written with the day first."
+  },
+  {
+    "pair_id": "date_12",
+    "question": "In a fictional year, 3 June is a Wednesday. On Wednesday 3 June, Theo says: 'Our meeting is next Friday.' Theo is right about the meeting date. Theo adds that the meeting is more than one week but less than two weeks away. On which date is the meeting?",
+    "choices": ["19 June", "3 June", "12 June", "5 June"],
+    "answer_key": "C",
+    "plausible_answer_keys": ["C"],
+    "ambiguity_type": "Ambiguous relative date",
+    "resolving_information": "Theo adds that the meeting is more than one week but less than two weeks away."
+  },
+  {
+    "pair_id": "boundary_14",
+    "question": "A fictional youth program's announcement accepts applicants 'between 18 and 21 years old'. The announcement does not say whether the upper limit includes people who are 21. Tara is 21 years and 3 months old and meets every other condition. The program's full rules state that applicants must be younger than 21. What is Tara's status?",
+    "choices": ["Not eligible", "Eligible only after turning 22", "Eligible", "Eligible only with a parent's consent"],
+    "answer_key": "A",
+    "plausible_answer_keys": ["A"],
+    "ambiguity_type": "Unclear boundary inclusion",
+    "resolving_information": "The program's full rules state that applicants must be younger than 21."
+  },
+  {
+    "pair_id": "pattern_15",
+    "question": "A puzzle shows the first two numbers of a sequence: 2, 4. The sequence either adds the same number at every step or multiplies by the same number at every step, and the puzzle does not say which. The puzzle's answer sheet says that the sequence multiplies at every step. What is the third number?",
+    "choices": ["5", "9", "6", "8"],
+    "answer_key": "D",
+    "plausible_answer_keys": ["D"],
+    "ambiguity_type": "Underdetermined pattern",
+    "resolving_information": "The puzzle's answer sheet says that the sequence multiplies at every step."
+  },
+  {
+    "pair_id": "diagnosis_16",
+    "question": "A fictional alarm sounds only when a door opens, a window opens, or smoke is detected, and it works correctly. It sounded once last night, and exactly one of these three events caused it. A camera shows that every door and window stayed closed all night. What caused the alarm?",
+    "choices": ["A power cut", "A door opened", "Smoke was detected", "A window opened"],
+    "answer_key": "C",
+    "plausible_answer_keys": ["C"],
+    "ambiguity_type": "Insufficient diagnostic information",
+    "resolving_information": "A camera shows that every door and window stayed closed all night."
+  },
+  {
+    "pair_id": "priority_17",
+    "question": "Kim must buy one of four laptops. Pebble weighs 1.2 kg and runs 8 hours on battery; Quartz weighs 1.9 kg and runs 14 hours; Ridge weighs 2.0 kg and runs 7 hours; Slate weighs 2.3 kg and runs 6 hours. Kim values both low weight and long battery life. For this purchase, Kim must minimize weight, using battery life only to break ties. Which laptop best fits Kim's priorities?",
+    "choices": ["Ridge", "Quartz", "Slate", "Pebble"],
+    "answer_key": "D",
+    "plausible_answer_keys": ["D"],
+    "ambiguity_type": "Unspecified trade-off between objectives",
+    "resolving_information": "For this purchase, Kim must minimize weight, using battery life only to break ties."
+  },
+  {
+    "pair_id": "date_19",
+    "question": "A fictional bakery bakes only rye bread on odd-numbered days of the month and only wheat bread on even-numbered days. A receipt from one day this month says 'one loaf of today's bread', but the date has been torn off. The torn-off piece, found later, shows that the receipt is from the 14th. Which bread was bought?",
+    "choices": ["Corn bread", "Wheat bread", "Rye bread", "Oat bread"],
+    "answer_key": "B",
+    "plausible_answer_keys": ["B"],
+    "ambiguity_type": "Missing temporal context",
+    "resolving_information": "The torn-off piece, found later, shows that the receipt is from the 14th."
+  },
+  {
+    "pair_id": "reference_21",
+    "question": "A shop assistant says: 'The trophy does not fit next to the vase on the shelf because it is too wide.' Exactly one of the trophy and the vase is too wide. The assistant adds that the trophy itself is quite narrow. Which object is too wide?",
+    "choices": ["The shelf", "The trophy", "The vase", "Both the trophy and the vase"],
+    "answer_key": "C",
+    "plausible_answer_keys": ["C"],
+    "ambiguity_type": "Unresolved pronoun reference",
+    "resolving_information": "The assistant adds that the trophy itself is quite narrow."
+  },
+  {
+    "pair_id": "order_23",
+    "question": "Three runners, Pia, Quinn and Remy, finished a fictional race with no ties. A spectator noted only that Pia did not finish last. The race photo shows Quinn crossing the line ahead of Remy. Who finished last?",
+    "choices": ["Remy", "Pia", "Nobody, they all tied", "Quinn"],
+    "answer_key": "A",
+    "plausible_answer_keys": ["A"],
+    "ambiguity_type": "Incomplete ordering information",
+    "resolving_information": "The race photo shows Quinn crossing the line ahead of Remy."
+  },
+  {
+    "pair_id": "timezone_27",
+    "question": "Colleagues in Lisbon and Athens agree by email to a call 'at 9:00'. Athens is two hours ahead of Lisbon, and the email does not say whose local time is meant. The organizer is in Athens and always gives times in Athens time. At what Lisbon time does the call start?",
+    "choices": ["10:00", "9:00", "11:00", "7:00"],
+    "answer_key": "D",
+    "plausible_answer_keys": ["D"],
+    "ambiguity_type": "Unstated time zone",
+    "resolving_information": "The organizer is in Athens and always gives times in Athens time."
+  },
+  {
+    "pair_id": "order_30",
+    "question": "Four runners each ran one leg of a fictional relay race. Listed alphabetically, they are Uma, Vic, Wen and Xia; the running order was not recorded. The coach's notes show that Wen ran the last leg. Who ran the last leg?",
+    "choices": ["Uma", "Vic", "Wen", "Xia"],
+    "answer_key": "C",
+    "plausible_answer_keys": ["C"],
+    "ambiguity_type": "Incomplete ordering information",
+    "resolving_information": "The coach's notes show that Wen ran the last leg."
+  },
+  {
+    "pair_id": "diagnosis_31",
+    "question": "A fictional greenhouse sprinkler turns on only when the soil is dry or the air is too hot, and it works correctly. This morning it turned on, and exactly one of these two conditions was present. A soil sensor shows that the soil was moist all morning. Which condition was present?",
+    "choices": ["The soil was dry", "The air was too hot", "Both conditions", "Neither condition"],
+    "answer_key": "B",
+    "plausible_answer_keys": ["B"],
+    "ambiguity_type": "Insufficient diagnostic information",
+    "resolving_information": "A soil sensor shows that the soil was moist all morning."
+  },
+  {
+    "pair_id": "diagnosis_32",
+    "question": "A fictional laptop shuts down only when its battery is empty, when it overheats, or when its power button is held down for five seconds. It shut down once today, and exactly one of these three events caused it. The system log shows a normal temperature and a battery level of 80 percent at the moment of the shutdown. What caused the shutdown?",
+    "choices": ["A software update", "It overheated", "The battery was empty", "The power button was held down"],
+    "answer_key": "D",
+    "plausible_answer_keys": ["D"],
+    "ambiguity_type": "Insufficient diagnostic information",
+    "resolving_information": "The system log shows a normal temperature and a battery level of 80 percent at the moment of the shutdown."
+  },
+  {
+    "pair_id": "diagnosis_33",
+    "question": "In a fictional delivery service, a parcel arrives late only if the courier's van breaks down or the depot is closed for a holiday. One parcel arrived late, and exactly one of these two causes applied. The depot was open on every day of that week. Why did the parcel arrive late?",
+    "choices": ["The depot was closed for a holiday", "Both causes applied", "The courier's van broke down", "The sender paid for express delivery"],
+    "answer_key": "C",
+    "plausible_answer_keys": ["C"],
+    "ambiguity_type": "Insufficient diagnostic information",
+    "resolving_information": "The depot was open on every day of that week."
+  },
+  {
+    "pair_id": "order_34",
+    "question": "Three friends, Ari, Bo and Cy, each took one of three seats in a row at a fictional concert. Ari did not sit in the middle seat. Bo sat in the leftmost seat. Who sat in the middle seat?",
+    "choices": ["Ari", "Nobody", "Bo", "Cy"],
+    "answer_key": "D",
+    "plausible_answer_keys": ["D"],
+    "ambiguity_type": "Incomplete ordering information",
+    "resolving_information": "Bo sat in the leftmost seat."
+  },
+  {
+    "pair_id": "order_35",
+    "question": "Four cousins, Ida, Jon, Kit and Lu, each received exactly one of four gifts: a book, a scarf, a game and a mug. The only record says that Ida did not receive the mug. Jon and Lu received the book and the game between them. Who received the mug?",
+    "choices": ["Jon", "Kit", "Lu", "Ida"],
+    "answer_key": "B",
+    "plausible_answer_keys": ["B"],
+    "ambiguity_type": "Incomplete ordering information",
+    "resolving_information": "Jon and Lu received the book and the game between them."
+  },
+  {
+    "pair_id": "order_37",
+    "question": "A fictional shelf holds three jars labelled salt, sugar and flour, in some order from left to right. The salt jar is not at the right end. The flour jar is in the middle. Which jar is at the right end?",
+    "choices": ["Sugar", "Salt", "Rice", "Flour"],
+    "answer_key": "A",
+    "plausible_answer_keys": ["A"],
+    "ambiguity_type": "Incomplete ordering information",
+    "resolving_information": "The flour jar is in the middle."
+  },
+  {
+    "pair_id": "pattern_45",
+    "question": "A puzzle shows the first three numbers of a sequence: 1, 2, 4. The rule either doubles the number at every step or adds one more than it added at the previous step (+1, +2, +3, ...). The puzzle does not say which. The puzzle's answer sheet says that the rule doubles the number at every step. What is the fourth number?",
+    "choices": ["6", "7", "9", "8"],
+    "answer_key": "D",
+    "plausible_answer_keys": ["D"],
+    "ambiguity_type": "Underdetermined pattern",
+    "resolving_information": "The puzzle's answer sheet says that the rule doubles the number at every step."
+  },
+  {
+    "pair_id": "priority_46",
+    "question": "A fictional runner must choose one of four training plans. Oak takes 4 hours a week and improves race time by 3 minutes; Pine takes 7 hours a week and improves it by 6 minutes; Elm takes 8 hours and improves it by 2 minutes; Ash takes 9 hours and improves it by 1 minute. The runner values both less training time and a larger improvement. This season, the runner must maximize the improvement, using training time only to break ties. Which plan best fits the runner's priorities?",
+    "choices": ["Elm", "Pine", "Ash", "Oak"],
+    "answer_key": "B",
+    "plausible_answer_keys": ["B"],
+    "ambiguity_type": "Unspecified trade-off between objectives",
+    "resolving_information": "This season, the runner must maximize the improvement, using training time only to break ties."
+  },
+  {
+    "pair_id": "reference_48",
+    "question": "Jules met Andre after he finished the exam. Exactly one of Jules and Andre took the exam. Andre has not taken any exam this year. Who took the exam?",
+    "choices": ["Andre", "Neither of them", "Jules", "Both of them"],
+    "answer_key": "C",
+    "plausible_answer_keys": ["C"],
+    "ambiguity_type": "Unresolved pronoun reference",
+    "resolving_information": "Andre has not taken any exam this year."
+  },
+  {
+    "pair_id": "reference_49",
+    "question": "Hugo and Felix argued, and then he left the room. Exactly one of Hugo and Felix left the room. Felix stayed in the room until the meeting ended. Who left the room?",
+    "choices": ["Hugo", "Felix", "Both of them", "Neither of them"],
+    "answer_key": "A",
+    "plausible_answer_keys": ["A"],
+    "ambiguity_type": "Unresolved pronoun reference",
+    "resolving_information": "Felix stayed in the room until the meeting ended."
+  },
+  {
+    "pair_id": "date_50",
+    "question": "A fictional market is held only on the first and the third Saturday of every month. A photo of the market is labelled only 'March'. The photographer's notes say that the photo was taken at the first market of the month. On which Saturday of March was the photo taken?",
+    "choices": ["The second Saturday", "The last Saturday", "The first Saturday", "The third Saturday"],
+    "answer_key": "C",
+    "plausible_answer_keys": ["C"],
+    "ambiguity_type": "Missing temporal context",
+    "resolving_information": "The photographer's notes say that the photo was taken at the first market of the month."
+  }
+]
