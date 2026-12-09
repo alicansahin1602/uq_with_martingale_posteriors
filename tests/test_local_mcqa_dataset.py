@@ -5,9 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from mmengine import Config
 
-from martingale_consistency_and_posteriors.datasets import DATASETS, LocalMCQADataset
+from martingale_consistency_and_posteriors.datasets import LocalMCQADataset
 from martingale_consistency_and_posteriors.datasets.gpqa import GPQADataset
 from martingale_consistency_and_posteriors.utils.martingale_helpers import run_martingale_sampling_check
 from martingale_consistency_and_posteriors.utils.model_calls import extract_choice_labels
@@ -54,14 +53,6 @@ class LocalMCQADatasetTests(unittest.TestCase):
                         LocalMCQADataset(DATA_FILE)
         with self.assertRaises(ValueError):
             LocalMCQADataset(DATA_FILE, subset_size=-1)
-
-    def test_all_three_configs_build_same_questions(self):
-        reference = LocalMCQADataset(DATA_FILE)
-        for model in ('gpt4o_mini', 'deepseek_v4_pro', 'qwen2_7b'):
-            cfg = Config.fromfile(str(ROOT / 'configs' / f'simple_mcqa_{model}' / f'simple_mcqa_{model}.yaml'))
-            self.assertEqual(set(cfg.data), {'test'})
-            dataset = DATASETS.build(cfg.data.test, default_args={'tokenizer': None})
-            self.assertEqual([dataset[i] for i in range(5)], [reference[i] for i in range(5)])
 
     def test_existing_sampling_runner_with_mock_provider(self):
         dataset = LocalMCQADataset(DATA_FILE)

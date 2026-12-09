@@ -1,8 +1,0 @@
-# Same rows/choices as ambiguous_mcqa, with one disambiguating fact per question.
-data:
-    test:
-        type: LocalMCQADataset
-        data_file: data/datasets/resolved_mcqa.json
-        n_labels: 4
-        add_space: True
-        subset_size: null

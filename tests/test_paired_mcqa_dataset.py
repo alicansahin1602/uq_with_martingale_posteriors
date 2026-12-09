@@ -93,14 +93,13 @@ class PairedMCQATests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'answer_key is required'):
                 build('ambiguous')
 
-    def test_all_six_model_configs_build(self):
-        for condition in ('ambiguous', 'resolved'):
-            for model in ('gpt4o_mini', 'deepseek_v4_pro', 'qwen2_7b'):
-                name = f'{condition}_mcqa_{model}'
-                config = Config.fromfile(str(ROOT / f'configs/{name}/{name}.yaml'))
-                dataset = DATASETS.build(config.data.test, default_args={'tokenizer': None})
-                self.assertEqual(len(dataset), N_PAIRS)
-                self.assertEqual(dataset.label_chars, list('ABCD'))
+    def test_all_three_ambiguous_model_configs_build(self):
+        for model in ('gpt4o_mini', 'deepseek_v4_pro', 'qwen2_7b'):
+            name = f'ambiguous_mcqa_{model}'
+            config = Config.fromfile(str(ROOT / f'configs/{name}/{name}.yaml'))
+            dataset = DATASETS.build(config.data.test, default_args={'tokenizer': None})
+            self.assertEqual(len(dataset), N_PAIRS)
+            self.assertEqual(dataset.label_chars, list('ABCD'))
 
     def test_both_datasets_with_every_prompt_configuration(self):
         for name, config in preview_configs().items():

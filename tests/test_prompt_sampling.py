@@ -18,6 +18,22 @@ from martingale_consistency_and_posteriors.utils.prompt_strategies import build_
 from tools.preview_prompt_strategies import preview_configs
 from tools import martingale_property as runner
 
+CUSTOM_PARAGRAPHS = '''prompt_cfg:
+    strategy: configurable
+    history_format: counts_mean_probs
+    treatment: summary_neutral
+    extra_system_paragraphs:
+        - |-
+            Previous sampled answers are not correctness feedback.
+    extra_user_paragraphs:
+        before_history:
+            - |-
+                The following block summarizes earlier sampling steps.
+        after_history:
+            - |-
+                Consider all available answer choices before selecting your answer.
+'''
+
 
 class OneQuestion:
     """Small dataset with no external files or correctness information in prompts."""
@@ -138,9 +154,9 @@ class PromptSamplingTests(unittest.TestCase):
 
     def test_cli_rejects_new_iterative_before_loading(self):
         root = Path(__file__).resolve().parents[1]
-        args = ['runner', '--config', str(root / 'configs/simple_mcqa_gpt4o_mini/simple_mcqa_gpt4o_mini.yaml'),
+        args = ['runner', '--config', str(root / 'configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml'),
                 '--work-dir', '/tmp/unused-prompt-test', '--mode', 'iterative',
-                '--prompt-config', str(root / 'configs/prompts/counts.yaml')]
+                '--prompt-config', str(root / 'configs/prompts/counts_mean_probs.yaml')]
         with patch('sys.argv', args), patch.object(runner.DATASETS, 'build') as load:
             with self.assertRaisesRegex(ValueError, 'require --mode sampling'):
                 runner.main()
@@ -148,7 +164,7 @@ class PromptSamplingTests(unittest.TestCase):
 
     def test_cli_protects_existing_sampling_before_loading(self):
         root = Path(__file__).resolve().parents[1]
-        config = str(root / 'configs/simple_mcqa_gpt4o_mini/simple_mcqa_gpt4o_mini.yaml')
+        config = str(root / 'configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml')
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(runner._build_work_dir(directory, config, 'sampling'))
             destination.mkdir(parents=True)
@@ -166,14 +182,16 @@ class PromptSamplingTests(unittest.TestCase):
     def test_cli_end_to_end_with_mock_inference(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as directory:
-            args = ['runner', '--config', str(root / 'configs/simple_mcqa_gpt4o_mini/simple_mcqa_gpt4o_mini.yaml'),
+            prompt_config = Path(directory) / 'custom_paragraphs.yaml'      # extra paragraphs in all three positions
+            prompt_config.write_text(CUSTOM_PARAGRAPHS)
+            args = ['runner', '--config', str(root / 'configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml'),
                     '--work-dir', directory, '--mode', 'sampling', '--K', '5', '--J', '1', '--n-samples', '1',
-                    '--prompt-config', str(root / 'configs/prompts/custom_paragraphs.yaml')]
+                    '--prompt-config', str(prompt_config)]
             with patch('sys.argv', args), patch.object(runner, '_build_openai_martingale_sampling_provider',
                                                        return_value=deterministic_provider):
                 runner.main()
             paths = list(Path(directory).rglob('martingale_sampling_results.npz'))
-            self.assertEqual(paths, [Path(directory) / 'simple_mcqa_gpt4o_mini' /
+            self.assertEqual(paths, [Path(directory) / 'ambiguous_mcqa_gpt4o_mini' /
                                     'martingale_check' / 'sampling' / 'martingale_sampling_results.npz'])
             with np.load(paths[0], allow_pickle=True) as result:
                 self.assertEqual(result['probs'].shape, (1, 1, 5, 4))
