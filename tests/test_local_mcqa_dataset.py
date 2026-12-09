@@ -1,5 +1,7 @@
-"""Offline checks for the easy control set and unchanged sampling pipeline."""
+"""Offline checks of the local MCQA loader on a small labelled set, and of the sampling pipeline."""
 
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,7 +15,27 @@ from martingale_consistency_and_posteriors.utils.model_calls import extract_choi
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA_FILE = 'data/datasets/simple_mcqa.json'
+AMBIGUOUS_FILE = 'data/datasets/ambiguous_mcqa.json'
+SIMPLE_ROWS = [   # five easy labelled questions, written to a temporary file for each test class
+    {'question': 'What is 2 + 2?', 'choices': ['3', '4', '5', '6'], 'answer_key': 'B'},
+    {'question': 'How many days are in one week?', 'choices': ['5', '6', '8', '7'], 'answer_key': 'D'},
+    {'question': 'How many sides does a triangle have?', 'choices': ['3', '2', '4', '5'], 'answer_key': 'A'},
+    {'question': 'How many minutes are in an hour?', 'choices': ['50', '60', '70', '80'], 'answer_key': 'B'},
+    {'question': "Which animal typically makes the sound 'meow'?", 'choices': ['Cow', 'Cat', 'Dog', 'Horse'],
+     'answer_key': 'B'},
+]
+DATA_FILE = None
+
+
+def setUpModule():
+    global DATA_FILE, _DIRECTORY
+    _DIRECTORY = tempfile.TemporaryDirectory()
+    DATA_FILE = str(Path(_DIRECTORY.name) / 'simple_mcqa.json')
+    Path(DATA_FILE).write_text(json.dumps(SIMPLE_ROWS), encoding='utf-8')
+
+
+def tearDownModule():
+    _DIRECTORY.cleanup()
 
 
 class LocalMCQADatasetTests(unittest.TestCase):
@@ -35,9 +57,13 @@ class LocalMCQADatasetTests(unittest.TestCase):
             'Question: What is 2 + 2?\nChoices:\nA) 3\nB) 4\nC) 5\nD) 6\nAnswer:')
 
     def test_subset_paths_and_collation(self):
-        dataset = LocalMCQADataset(str(ROOT / DATA_FILE), subset_size=100)
+        dataset = LocalMCQADataset(DATA_FILE, subset_size=100)
         self.assertEqual(len(dataset), 5)
         self.assertEqual(len(LocalMCQADataset(DATA_FILE, subset_size=2)), 2)
+        # relative paths start at the repository root
+        relative = LocalMCQADataset(AMBIGUOUS_FILE, allow_unlabeled=True)
+        absolute = LocalMCQADataset(str(ROOT / AMBIGUOUS_FILE), allow_unlabeled=True)
+        self.assertEqual([relative[i] for i in range(len(relative))], [absolute[i] for i in range(len(absolute))])
         batch = dataset.get_collate_fn()([dataset[0], dataset[1]])
         self.assertEqual(batch['labels'].tolist(), [1, 3])
         self.assertEqual(batch['prompts'], [dataset[0]['prompt'], dataset[1]['prompt']])
