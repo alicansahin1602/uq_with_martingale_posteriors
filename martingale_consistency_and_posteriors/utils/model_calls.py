@@ -175,9 +175,9 @@ def _first_martingale_sampling_logits_and_probs(
 
     Prefer a position whose emitted token is itself a class label. If a model
     emits punctuation or reasoning first, fall back to the first position
-    whose top-logprob alternatives contain at least one class. Unlike the old
-    iterative path, this formal experiment fails loudly when no class scores
-    are available instead of silently inserting a uniform distribution.
+    whose top-logprob alternatives contain at least one class. If no position
+    carries class scores, it fails loudly instead of silently inserting a
+    uniform distribution.
     """
     if not content:
         raise ValueError("Provider returned no logprob content for martingale_sampling.")

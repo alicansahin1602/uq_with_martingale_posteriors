@@ -1,4 +1,1 @@
-_base_: ['../_base_/ambiguous_mcqa.yaml', '../_base_/gpt4o_mini.yaml', '../_base_/misc.yaml']
-
-process_preds:
-    npz_file: "ambiguous_mcqa.npz"
+_base_: ['../_base_/ambiguous_mcqa.yaml', '../_base_/gpt4o_mini.yaml']

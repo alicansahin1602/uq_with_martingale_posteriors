@@ -223,28 +223,17 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Raw per-call API response logs -- can reach hundreds of MB to multiple GB
-# per run and exceed GitHub's 100MB per-file limit. The processed results
-# (martingale_results.npz) are what's actually versioned.
-data/results_mp*/**/raw_direct_query_responses_*.jsonl
-data/results_mp*/**/raw_ppr_responses_*.jsonl
-
 # Office lock files (e.g. left behind by an open .xlsx)
 **/~$*.xlsx
 
+# Experiment results are not versioned (several GB); only the custom dataset is.
 /data/*
 !/data/datasets/
 /data/datasets/*
-!/data/datasets/simple_mcqa.json
 !/data/datasets/ambiguous_mcqa.json
-!/data/datasets/resolved_mcqa.json
-!/data/datasets/ambiguous_mcqa_pool.json
-!/data/datasets/resolved_mcqa_pool.json
-
-# Only martingale_property.py is versioned under tools/
-tools/*
-!tools/martingale_property.py
 
 # Local tests and generated output
 /tests/
 /output/
+
+tools/loggin_parser.ipynb

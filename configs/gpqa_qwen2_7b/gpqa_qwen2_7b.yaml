@@ -1,4 +1,1 @@
-_base_: ['../_base_/gpqa.yaml', '../_base_/qwen2_7b.yaml', '../_base_/misc.yaml']
-
-process_preds:
-    npz_file: "gpqa.npz"
+_base_: ['../_base_/gpqa.yaml', '../_base_/qwen2_7b.yaml']

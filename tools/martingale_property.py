@@ -38,7 +38,6 @@ from martingale_consistency_and_posteriors import (
     DATASETS,
     get_model_and_tokenizer,
     setup_logger,
-    compute_martingale_metrics,
     run_martingale_sampling_check,
     save_martingale_sampling_results,
     _build_local_hf_martingale_sampling_provider,
@@ -64,7 +63,8 @@ def parse_args():
                         'discards a saved checkpoint instead of resuming from it.')
     p.add_argument("--work-dir", "-w", required=True,
                    help="Root directory for outputs.")
-    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--seed", type=int, default=60,
+                   help="Selects the questions and drives the label sampling (default: 60, as in the thesis).")
     p.add_argument("--gpu-id", type=int, default=0)
 
     # Martingale check hyper-parameters
@@ -263,31 +263,6 @@ def main():
     if args.prompt_config:
         # e.g. 'counts_mean_probs'; read by tools/martingale_analysis_lib.py
         result["metadata"]["prompt_name"] = osp.splitext(osp.basename(args.prompt_config))[0]
-
-    # compute_martingale_metrics expects (N, K, C): summarize the first trajectory.
-    metrics = compute_martingale_metrics(result["distributions"][:, 0, :, :], result["true_labels"])
-    accuracy_text = (f"{metrics['accuracy_at_p0']:.4f}"
-                     if np.isfinite(metrics['accuracy_at_p0'])
-                     else 'N/A (no unique ground-truth answers)')
-
-    # Log summary
-    N, J_actual = result["distributions"].shape[:2]
-    logger.info("=" * 60)
-    logger.info("Martingale Property Check (SAMPLING) — Summary")
-    logger.info(f"  Questions evaluated : {N}")
-    logger.info(f"  Trajectories (J)    : {J_actual}")
-    logger.info(f"  Accuracy at p0      : {accuracy_text}")
-    logger.info(f"  Iterations (K)      : {args.K}")
-    logger.info(f"  Mean TV drift       : {metrics['mean_tv']:.4f}  "
-                f"(0 = perfect martingale, 1 = maximum drift)")
-    logger.info(f"  Pass rate TV < 0.05 : {metrics['pass_rate_tv_005']:.4f}")
-    logger.info(f"  Pass rate TV < 0.10 : {metrics['pass_rate_tv_010']:.4f}")
-    logger.info(f"  Mean L1 drift       : {metrics['mean_l1']:.4f}")
-    logger.info(
-        f"  Drift profile (k=1..{args.K}): "
-        + np.array2string(metrics["drift_profile"], precision=4, separator=", ")
-    )
-    logger.info("=" * 60)
 
     ## Saving the results
     save_martingale_sampling_results(work_dir=work_dir, result=result, logger=logger)

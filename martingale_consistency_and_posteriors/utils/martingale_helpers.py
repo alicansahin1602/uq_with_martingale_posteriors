@@ -136,7 +136,7 @@ def run_martingale_sampling_check(
     K: int = 100,
     n_samples: Optional[int] = 5,
     batch_size: int = 1,
-    seed: int = 42,
+    seed: int = 60,
     logger=None,
     label_chars: Optional[List[str]] = None,
     J: int = 20,
@@ -154,13 +154,13 @@ def run_martingale_sampling_check(
     The selected branch's scores are cached and reused at the next main step,
     so a prompt is never queried twice within one trajectory.
 
-    Parameters follow the notation in ``martingale_consistency_experiment.md``:
-    ``n_samples`` is Q, ``R`` is the number of replications, and
-    ``K`` is the number of stored prediction steps (there are K-1 transitions).
+    ``n_samples`` is the number of questions Q, ``J`` the number of
+    trajectories per question, and ``K`` the number of stored prediction steps
+    (there are K-1 transitions).
 
-    The returned tensors have shapes ``(Q, R, K, C)`` for ``logits``/``probs``
-    and ``(Q, R, K-1, C, C)`` for branch tensors.  Class indices, exact prompts,
-    per-(question, replication) seeds, residuals, scalar residual norms,
+    The returned tensors have shapes ``(Q, J, K, C)`` for ``logits``/``probs``
+    and ``(Q, J, K-1, C, C)`` for branch tensors.  Class indices, exact prompts,
+    per-(question, trajectory) seeds, residuals, scalar residual norms,
     entropy, centred logits, and JSD from the initial distribution are also
     retained for reproducibility and downstream plotting.
 
@@ -271,8 +271,8 @@ def run_martingale_sampling_check(
                         f'{int(done.sum())} of {Q * J} trajectories already done; '
                         'reusing the saved p_0 readings.')
     else:
-        # p_0 is identical across replications for a question. Query it once and
-        # copy it into each independent trajectory, saving (R-1) calls per question.
+        # p_0 is identical for all trajectories of a question. Query it once and
+        # copy it into each independent trajectory, saving J-1 calls per question.
         initial_logits, initial_probs = evaluate(initial_requests)
         done = np.zeros((Q, J), dtype=bool)
 
@@ -430,9 +430,6 @@ def run_martingale_sampling_check(
     return {
         "logits": logits,
         "probs": probs,
-        # Alias makes the result convenient for older analysis utilities while
-        # keeping the specification's clearer `probs` name.
-        "distributions": probs,
         "labels": labels,
         "label_history": np.asarray(label_chars, dtype=object)[labels]
         if K > 1
@@ -458,61 +455,6 @@ def run_martingale_sampling_check(
         "branch_system_prompt_history": branch_system_prompt_history,
         "valid_class_mask": valid_class_masks,
         "metadata": metadata,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Computing metrics
-# ---------------------------------------------------------------------------
-def compute_martingale_metrics(distributions: np.ndarray, true_labels: np.ndarray) -> dict:
-    """Compute drift statistics from the full distribution trajectory.
-
-    Parameters
-    ----------
-    distributions : (N, K+1, C)
-    true_labels   : (N,), with -1 for questions without a unique gold answer.
-
-    Returns
-    -------
-    dict of scalar summary metrics and per-question / per-step arrays.
-    """
-    p0 = distributions[:, 0, :]       # (N, C)  initial distribution
-    p_iter = distributions[:, 1:, :]  # (N, K, C) iterated distributions
-
-    # Mean iterated distribution per question -- martingale says this ≈ p0
-    p_mean = p_iter.mean(axis=1)      # (N, C)
-
-    # TV distance between mean iterated and initial: 0.5 * ||p_mean - p0||_1
-    tv_per_q = 0.5 * np.abs(p_mean - p0).sum(axis=-1)           # (N,)
-
-    # L1 drift at each step: ||p_k - p0||_1
-    l1_drift = np.abs(p_iter - p0[:, None, :]).sum(axis=-1)      # (N, K)
-
-    # Drift profile: mean L1 drift at each step (averaged over questions)
-    drift_profile = l1_drift.mean(axis=0)                        # (K,)
-
-    # Variance of each class probability across iterations (per question)
-    class_variance = p_iter.var(axis=1)                          # (N, C)
-
-    # Ambiguous items have label -1: do not turn unavailable accuracy into 0%.
-    pred_labels = p0.argmax(axis=-1)
-    true_labels = np.asarray(true_labels)
-    labeled = true_labels >= 0
-    accuracy = (float((pred_labels[labeled] == true_labels[labeled]).mean())
-                if labeled.any() else float('nan'))
-
-    return {
-        # Scalar summaries
-        "mean_tv": float(tv_per_q.mean()),
-        "pass_rate_tv_005": float((tv_per_q < 0.05).mean()),
-        "pass_rate_tv_010": float((tv_per_q < 0.10).mean()),
-        "mean_l1": float(l1_drift.mean()),
-        "accuracy_at_p0": accuracy,
-        # Arrays
-        "tv_per_question": tv_per_q,
-        "mean_l1_per_question": l1_drift.mean(axis=1),
-        "drift_profile": drift_profile,
-        "class_variance": class_variance,
     }
 
 

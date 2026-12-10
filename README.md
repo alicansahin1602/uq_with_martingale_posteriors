@@ -1,466 +1,422 @@
-# uq_with_martingale_posteriors
+# Predictive Coherence and Uncertainty Quantification in LLMs via Martingale Posteriors
 
-## Configurable prompts (sampling experiments)
+Code for the master's thesis of the same name (Department of Statistics, LMU Munich, 2026).
 
-The default is **legacy**: omitting `prompt_cfg` and `--prompt-config` preserves
-the existing system message, history sentence, sampling seeds, probability
-extraction, and martingale calculation. New prompt options require
-`--mode sampling`; iterative mode still supports the original prompts only and
-rejects new strategies before loading data or a model.
+Martingale posteriors quantify uncertainty by repeatedly imputing future observations from a
+predictive distribution, without a prior or a likelihood. A large language model (LLM) could
+supply that predictive distribution, but only if its updates are **coherent**: when the model's
+own randomly sampled answers are added to its prompt, its beliefs must not change *in
+expectation*. This is the martingale property.
 
-### Choose a prompt without editing a model config
+This repository tests that property on multiple-choice questions. A model answers the same
+question repeatedly, each answer is sampled from its own answer distribution and appended to the
+prompt, and at every step the expected next distribution is computed exactly by trying every
+possible next answer.
 
-From the repository root, in the existing project environment:
+**Main findings**
 
-```bash
-.venv/bin/python tools/martingale_property.py \
-    --config configs/simple_mcqa_gpt4o_mini/simple_mcqa_gpt4o_mini.yaml \
-    --prompt-config configs/prompts/counts_mean_probs.yaml \
-    --work-dir data/results_prompt_strategies \
-    --mode sampling --split test --n-samples 5 --K 5 --J 1 --seed 42
+- On ARC and CommonsenseQA, GPT-4o mini and DeepSeek V4 Pro show only small deviations, but
+  mostly because their predictions barely change. Qwen2-7B violates the property.
+- On GPQA and on deliberately ambiguous questions, all three models violate the property,
+  mostly in the first updates. For the API models the deviations exceed the noise of repeated
+  API calls.
+- Showing the history as label counts and mean probabilities reduces the deviations, but the
+  predictions become almost deterministic, which is not useful for a martingale posterior.
+
+---
+
+## Contents
+
+- [How the check works](#how-the-check-works)
+- [Models, datasets and prompts](#models-datasets-and-prompts)
+- [Repository structure](#repository-structure)
+- [Installation](#installation)
+- [Running an experiment](#running-an-experiment)
+- [Output files](#output-files)
+- [Analysing the results](#analysing-the-results)
+- [Reproducibility](#reproducibility)
+- [Extending the code](#extending-the-code)
+- [Citation](#citation)
+
+---
+
+## How the check works
+
+For a question $x$ with answer labels $\mathcal{Y}$ (for example A–D), let $H_t = (y_1, \dots, y_t)$ be the
+answers sampled so far and $p_t = p(\cdot \mid x, H_t)$ the model's distribution over the labels at step $t$.
+The model is martingale-consistent if
+
+$$
+\mathbb{E}\left[\, p_{t+1} \mid x, H_t \,\right] = p_t .
+$$
+
+At every step of a trajectory the runner:
+
+1. **Reads $p_t$.** The prompt contains the question, its options and the history $H_t$.
+2. **Builds one branch per label.** For every $y \in \mathcal{Y}$ it appends $y$ to the history and reads the
+   model's next distribution $p_{t+1}^{(y)}$.
+3. **Computes the expected next distribution and the residual.**
+
+   $$
+   \bar p_{t+1} = \sum_{y \in \mathcal{Y}} p_t(y)\, p_{t+1}^{(y)}, \qquad r_t = \bar p_{t+1} - p_t .
+   $$
+
+   A martingale has $r_t = 0$, even if the individual branches move.
+4. **Continues the trajectory.** It samples $Y_{t+1} \sim \mathrm{Categorical}(p_t)$ and reuses that branch's
+   distribution as $p_{t+1}$, so the next step needs no extra call.
+
+```
+             ┌─ append A ─► p_{t+1}^(A) ─┐
+ H_t ─► p_t ─┼─ append B ─► p_{t+1}^(B) ─┼─► weighted by p_t ─► p̄_{t+1}  vs.  p_t
+             ├─ append C ─► p_{t+1}^(C) ─┤
+             └─ append D ─► p_{t+1}^(D) ─┘
+      sample Y_{t+1} ~ p_t, keep that branch, repeat
 ```
 
-This runs inference (85 prompt distributions for these settings), and requires
-your normal provider credentials/model setup. Replace the model config to use
-DeepSeek or local Qwen. It does not require changing the dataset.
+Each question is run for $J$ independent trajectories of $K$ stored steps ($p_0, \dots, p_{K-1}$). All
+trajectories of a question start from the same $p_0$.
 
-Available prompt presets in `configs/prompts/`:
+The thesis summarises the residuals with two measures. The first is the **total variation distance**
+$D_t = \tfrac12 \sum_c |r_t(c)|$, which is 0 for a martingale and at most 1. The second is the
+**expected branch movement** $M_t = \sum_y p_t(y)\, \mathrm{TV}(p_{t+1}^{(y)}, p_t)$, which separates
+"consistent" from "does not react at all". It always holds that $0 \le D_t \le M_t \le 1$: a small $D_t$
+together with a small $M_t$ means the model ignores its history rather than updating coherently.
 
-| Preset | History and wording |
-|---|---|
-| `legacy.yaml` | Exact original prompts |
-| `labels.yaml` | Ordered labels; neutral definitions |
-| `counts.yaml` | Label counts; neutral definitions |
-| `counts_mean_probs.yaml` | Counts and all-step mean probabilities |
-| `labels_counts_mean_probs.yaml` | Ordered labels plus counts and means |
-| `sampling_aware.yaml` | Counts/means plus the anti-self-reinforcement treatment |
-| `custom_paragraphs.yaml` | Counts/means with editable paragraphs in all three positions |
-| `current_with_paragraphs.yaml` | Existing wording with editable extra paragraphs |
+## Models, datasets and prompts
 
-The same `prompt_cfg` block can live directly in a model config. An optional
-`--prompt-config` replaces that block; `--cfg-options` overrides are applied last.
-For example, use a counts preset and append:
+**Models**
 
-```bash
---cfg-options prompt_cfg.treatment=sampling_aware
+| Config name | Model | Access | How the label probabilities are read |
+|---|---|---|---|
+| `gpt4o_mini` | GPT-4o mini (`gpt-4o-mini`) | OpenAI API | log-probabilities of the top 20 tokens at the single output token, temperature 0.5 |
+| `deepseek_v4_pro` | DeepSeek V4 Pro (`deepseek-v4-pro`) | DeepSeek API, thinking disabled | same as GPT-4o mini |
+| `qwen2_7b` | Qwen2-7B (`Qwen/Qwen2-7B`) | local, Hugging Face | full next-token distribution after the assistant prefix `Answer: ` |
+
+The scores of all tokens that spell a label (`A`, ` A`, `a`, …) are combined, and the result is
+normalised over the question's valid labels. The APIs only return the 20 most likely tokens, so a
+label that is not among them gets the small probability $\min(10^{-10},\, p_{\min}/10)$ before
+normalisation. Here $p_{\min}$ is the smallest returned token probability.
+
+**Datasets**
+
+| Config name | Dataset | Source | Split used |
+|---|---|---|---|
+| `arc_e` | ARC-Easy | Hugging Face `allenai/ai2_arc` | test |
+| `arc_c` | ARC-Challenge | Hugging Face `allenai/ai2_arc` | test |
+| `csqa` | CommonsenseQA | Hugging Face `tau/commonsense_qa` | validation (test labels are not public) |
+| `gpqa` | GPQA, main subset | Hugging Face `Idavidrein/gpqa` (gated) | its single split; options shuffled once with a fixed seed |
+| `ambiguous_mcqa` | 24 custom ambiguous questions | `data/datasets/ambiguous_mcqa.json` | all |
+
+The ambiguous questions leave out the information needed to decide between two or more options,
+for example through an unresolved pronoun or a missing date. They have no correct answer
+(`answer_key: null`). Only `question` and `choices` enter the prompt; the other fields
+(`ambiguity_type`, `plausible_answer_keys`, `design_note`, `pair_id`) are annotations for
+analysis.
+
+**Prompt configurations** (`configs/prompts/`)
+
+Both configurations ask for a single uppercase label and never reveal the correct answer.
+
+<details>
+<summary><code>legacy.yaml</code>: the ordered history of earlier answers (default)</summary>
+
+```text
+--- system ---
+You are a multiple-choice question answering assistant. Your sole task is to select the
+single best answer for each question from the provided set of labeled options.
+...
+PREVIOUS ANSWERS
+----------------
+Some questions may include a line of the form:
+
+    Your prior answers in previous steps to this specific question were: <label>, <label>, ...
+
+This line records the answers that were given to the same question in earlier rounds of this
+session by yourself. It is provided as factual context about what was answered before. Answer
+each question on its own merits based on the question text and the answer choices ...
+
+--- user (step t = 2) ---
+Return the label of the correct answer for the question below.
+
+Question: A note says, 'Morgan called Riley after they received the award.' Exactly one of
+Morgan and Riley received the award. Who received the award?
+Choices:
+A) Morgan
+B) Riley
+C) Both Morgan and Riley
+D) Neither Morgan nor Riley
+Your prior answers in previous steps to this specific question were: B, A
+Answer:
+```
+</details>
+
+<details>
+<summary><code>counts_mean_probs.yaml</code>: how often each label was sampled and its mean probability so far</summary>
+
+```text
+--- system ---
+You are a multiple-choice question answering assistant. Select the single best answer from
+the provided options.
+...
+PREVIOUS ANSWERS
+History records earlier sampling steps for this same question.
+Times sampled counts how often each label was drawn.
+Mean previous probability is the arithmetic mean of that label's normalized answer probability
+over ALL preceding sampling steps, including steps when that label was not drawn. Displayed
+values are rounded.
+No correctness feedback was provided.
+...
+--- user (step t = 2) ---
+Return the label of the correct answer for the question below.
+
+Question: A note says, 'Morgan called Riley after they received the award.' ...
+Choices:
+A) Morgan
+...
+
+HISTORY
+Completed sampling steps: 2
+Label | Times sampled | Mean previous probability
+A | 1 | 0.325000
+B | 1 | 0.525000
+C | 0 | 0.100000
+D | 0 | 0.050000
+Answer:
+```
+</details>
+
+At step 0 there is no history: the legacy prompt omits the history line, and the counts prompt
+shows no sampling steps.
+
+## Repository structure
+
+```
+├── configs/
+│   ├── _base_/                    # building blocks: one file per dataset and per model
+│   ├── prompts/                   # legacy.yaml, counts_mean_probs.yaml
+│   └── <dataset>_<model>/         # 15 run configs (5 datasets × 3 models)
+├── data/datasets/
+│   └── ambiguous_mcqa.json        # the custom ambiguous questions
+├── martingale_consistency_and_posteriors/
+│   ├── datasets/                  # loaders for ARC, CommonsenseQA, GPQA and local JSON files
+│   ├── models/builder.py          # loads the local Hugging Face model
+│   └── utils/
+│       ├── martingale_helpers.py  # trajectories, branches, residuals, checkpoints, saving
+│       ├── model_calls.py         # probability readers for OpenAI, DeepSeek and Hugging Face
+│       ├── prompt_strategies.py   # how the answer history is written into the prompt
+│       ├── prompt_types.py        # history and prompt data objects
+│       └── system_prompt.py       # system prompt texts
+├── tools/
+│   ├── martingale_property.py     # command-line runner
+│   ├── martingale_analysis.ipynb  # figures and tables of the thesis results chapter
+│   └── martingale_analysis_lib.py # the calculations behind the notebook
+└── pyproject.toml
 ```
 
-### Add paragraphs independently of history
+A run config combines one dataset and one model, for example
+`configs/arc_c_gpt4o_mini/arc_c_gpt4o_mini.yaml`:
 
 ```yaml
-prompt_cfg:
-    strategy: configurable
-    history_format: counts_mean_probs
-    treatment: summary_neutral
-    probability_decimals: 6
-    extra_system_paragraphs:
-        - |-
-            Previous sampled answers are not correctness feedback.
-    extra_user_paragraphs:
-        before_history:
-            - |-
-                The following block summarizes earlier sampling steps.
-        after_history:
-            - |-
-                Consider all available answer choices before selecting your answer.
+_base_: ['../_base_/arc_c.yaml', '../_base_/gpt4o_mini.yaml']
 ```
 
-All paragraph lists are optional and preserve their order. Text is literal:
-braces are not template variables. The renderer inserts user paragraphs before
-or after the history and always keeps `Answer:` last. System paragraphs precede
-the output requirement. Paragraphs apply to the empty initial history too.
-Use `treatment: current` with `history_format: labels` to retain the old wording
-while adding paragraphs. Empty extras with this pair produce exactly the old
-messages. `strategy: legacy` rejects customization to prevent silent changes.
+## Installation
 
-Supported history formats are `labels`, `counts`, `counts_mean_probs`, and
-`labels_counts_mean_probs`. All support `summary_neutral` and `sampling_aware`;
-only `labels` also supports `current`. Unknown fields/combinations fail early.
-
-### Probability-history meaning
-
-At step t the history contains t draws and their t generating distributions:
-`p_0, ..., p_(t-1)`. A mean averages a label's normalized probability over
-**every previous step**, including steps when that label was not selected.
-It is not a mean of log probabilities or a selected-label-only mean.
-
-Every hypothetical child gets its own count increment and the same parent
-`p_t` added to probability history. A child's future probabilities are never
-used to construct its input. Full precision is retained; only displayed values
-are rounded. At t=0, new formats show no previous sampling steps, not invented
-uniform averages. Counts summarize chronological history; they are not new
-correctness evidence and the prompt does not guarantee martingale consistency.
-
-### Preview five steps without model calls
-
-The generated [preview index](examples/prompt_previews/README.md) links to
-19 configurations, each with five complete system/user message pairs (t=0..4),
-in Markdown and JSON. These cover every built-in format/treatment combination
-and every customizable combination with extra paragraphs. All use the same
-**illustrative** draws/probabilities; they are not measured model outputs.
-
-Regenerate all examples, or preview your own edited prompt YAML:
+Python 3.10 or newer is required.
 
 ```bash
-.venv/bin/python tools/preview_prompt_strategies.py \
-    --output-dir examples/prompt_previews --overwrite
-
-.venv/bin/python tools/preview_prompt_strategies.py \
-    --prompt-config configs/prompts/custom_paragraphs.yaml \
-    --output-dir tmp/my_prompt_preview
+git clone https://github.com/alicansahin1602/uq_with_martingale_posteriors.git
+cd uq_with_martingale_posteriors
+python -m venv .venv
+source .venv/bin/activate
+pip install -e .
 ```
 
-The preview does not add prior prompts as chat turns. Submit each system/user
-pair separately, matching the experiment. Local Hugging Face additionally
-retains its existing assistant prefill `Answer: `.
+For the analysis notebook, also install Jupyter with `pip install -e ".[dev]"`.
 
-### Results and extending the code
+For Qwen2-7B on a GPU, install the PyTorch build for your CUDA version first
+(see [pytorch.org](https://pytorch.org/get-started/locally/)), then run `pip install -e .`.
+The model needs about 16 GB of GPU memory in bfloat16. Without a GPU it runs on the CPU, which
+is very slow.
 
-All prompt strategies write results and logs directly to
-`<work-dir>/<model-config-folder>/martingale_check/sampling/`.
-No prompt-fingerprint or run-ID subfolders are created. Existing sampling
-result files require `--overwrite` or a fresh work directory. Use a different
-`--work-dir` to keep results from multiple prompt configurations or runs.
-Iterative result files retain their original seed-append behavior.
-
-Existing numeric result keys and user `prompt_history` arrays stay intact.
-Additional result fields store system-message histories and valid-class masks;
-metadata includes `prompt_cfg`, strategy version, and fingerprint. Raw provider
-logs also retain system text. Reports with fixed run paths need the appropriate
-work directory supplied explicitly; they do not discover new experiments automatically.
-
-For questions with fewer options than the global class dimension, new strategies
-only query valid branches. Absent branches have zero arrays and empty strings,
-identified by `valid_class_mask`. Their probability must be zero. Legacy retains
-its original absent-branch calls for reproducibility.
-
-The implementation is intentionally split into small pieces:
-
-- `utils/prompt_types.py`: immutable history, rendering context, message record.
-- `utils/prompt_strategies.py`: configuration validation, history formatting,
-  paragraph assembly, and strategy registry.
-- `utils/system_prompt.py`: original prompt plus the new system builder.
-- `utils/martingale_helpers.py`: advances history and renders branches.
-- `utils/model_calls.py`: accepts strings or rendered messages; scoring is unchanged.
-
-For a genuinely different history algorithm, add a `PromptStrategy` subclass
-decorated with `@register_prompt_strategy("your_name")` in `prompt_strategies.py`.
-Implement `render(context)` returning `RenderedPrompt` and use `params` for
-custom settings. External modules must be imported to register their classes;
-YAML does not execute/import arbitrary Python. Increment the strategy's `version`
-when changing wording or logic. Renderers see no gold answer or future output.
-
-Offline regression tests (mock APIs and a tiny CPU model, no downloads):
+**API keys.** Put the key for the provider you use in a `.env` file in the project root
+(it is git-ignored) or export it in your shell:
 
 ```bash
-MPLCONFIGDIR=/tmp/codex-prompt-mpl .venv/bin/python -m unittest discover -s tests -v
+OPENAI_API_KEY=...
+DEEPSEEK_API_KEY=...
 ```
 
-Tests cover pre-change legacy outputs, all 19 configurations over five steps,
-branch bookkeeping, all three active providers, result serialization, paragraph
-placement, CLI validation, and a complete runner invocation with mock inference.
+**GPQA access.** GPQA is gated. Accept its terms on the
+[dataset page](https://huggingface.co/datasets/Idavidrein/gpqa) and log in with `hf auth login`.
+The other datasets download automatically.
 
-## Simple MCQA confidence control
+## Running an experiment
 
-`data/datasets/simple_mcqa.json` contains five deliberately easy questions with
-four fixed A-D options each. Correct labels are B, D, A, B, B; gold answers stay
-in metadata and are never appended to the prompt. `LocalMCQADataset` uses the
-same question preamble as ARC/GPQA. System prompts, history wording, probability
-extraction, temperature defaults, and the branching/sampling logic are unchanged.
-No Hugging Face dataset access or download is needed.
-
-Run from the repository root in the existing project environment:
+Run from the project root. This example runs GPT-4o mini on ARC-Challenge with the thesis settings:
 
 ```bash
-python tools/martingale_property.py \
-    --config configs/simple_mcqa_gpt4o_mini/simple_mcqa_gpt4o_mini.yaml \
-    --work-dir data/results_simple_mcqa \
-    --mode sampling --split test --n-samples 5 --K 50 --J 5 --seed 42
+python -m tools.martingale_property \
+    --config configs/arc_c_gpt4o_mini/arc_c_gpt4o_mini.yaml \
+    --prompt-config configs/prompts/counts_mean_probs.yaml \
+    --work-dir data/results_counts_mean_probs \
+    --n-samples 24 --J 10 --K 15 --seed 60
 ```
 
-For the other models, substitute the config path with:
+| Option | Meaning | Default |
+|---|---|---|
+| `--config` | run config (`configs/<dataset>_<model>/...yaml`) | required |
+| `--work-dir`, `-w` | root folder for the results | required |
+| `--prompt-config` | prompt configuration from `configs/prompts/` | legacy prompt |
+| `--n-samples` | number of questions $Q$, drawn at random from the split | whole split |
+| `--J` | trajectories per question | 1 |
+| `--K` | stored steps per trajectory, including $p_0$ ($K-1$ updates) | 20 |
+| `--seed` | selects the questions and drives the label sampling | 60 (as in the thesis) |
+| `--split` | `test`, `val`, `train`, or `all` (ARC and CommonsenseQA only) | `test` |
+| `--prompt-rep` | score every prompt $R$ times and average, to reduce API noise | 1 |
+| `--gpu-id` | GPU for the local model | 0 |
+| `--cfg-options`, `-o` | override config values, e.g. `-o api_model.batch_size=4` for the local model | |
+| `--overwrite` | replace existing results instead of stopping | |
+| `--test-run` | quick check: 8 questions, $K = 3$ | |
 
-- `configs/simple_mcqa_deepseek_v4_pro/simple_mcqa_deepseek_v4_pro.yaml`
-- `configs/simple_mcqa_qwen2_7b/simple_mcqa_qwen2_7b.yaml`
+**Cost.** A run makes about $Q \cdot J \cdot (K-1) \cdot C$ scoring calls, where $C$ is the
+number of answer labels. With the thesis settings and four options that is about 13,500 calls
+per model, dataset and prompt.
 
-The existing provider keys/model setup are still required. This command runs
-inference; it is not an offline test. There is only a `test` split, so do not
-use `--split all`. With four labels, Q=5, K=50 and J=5, the runner evaluates
-4,905 prompt distributions per model (five initial queries plus all branches).
-Choose a fresh work directory for repeat experiments to avoid overwriting
-results. Each model gets its own subdirectory under that root.
-
-To add or edit local questions later, use the same JSON schema: `question`
-(text), `choices` (four distinct strings in A-D order), and `answer_key`
-(one of A-D). Relative `data.test.data_file` paths resolve against the repository
-root. The loader validates records before they reach `get_probs`.
-
-Offline validation (no model calls):
+**Reproducing all thesis runs.** The thesis ran every dataset and model with both prompt
+configurations, using 24 questions, 10 trajectories, 15 steps and seed 60 (the default):
 
 ```bash
-python -m unittest discover -s tests -p 'test_local_mcqa_dataset.py' -v
+for prompt in legacy counts_mean_probs; do
+  for dataset in arc_e arc_c csqa gpqa ambiguous_mcqa; do
+    for model in gpt4o_mini deepseek_v4_pro qwen2_7b; do
+      python -m tools.martingale_property \
+          --config configs/${dataset}_${model}/${dataset}_${model}.yaml \
+          --prompt-config configs/prompts/${prompt}.yaml \
+          --work-dir data/results_${prompt} \
+          --n-samples 24 --J 10 --K 15 --seed 60
+    done
+  done
+done
 ```
 
-Treat this as a small easy-question control, not proof that high confidence
-causes consistency. Check the measured initial probabilities, residuals, and
-branch movement: an almost constant distribution can have tiny residuals.
-The existing fixed-dataset report generator does not automatically include
-this new set; its run list would need a separate extension.
+## Output files
 
-## Paired ambiguous and resolved MCQA controls
+Each run writes to `<work-dir>/<dataset>_<model>/martingale_check/sampling/`:
 
-`data/datasets/ambiguous_mcqa.json` and `data/datasets/resolved_mcqa.json`
-contain five matched questions with four fixed A-D choices each. These are
-handwritten pilot items, not a validated benchmark. They cover pronoun
-reference, fault diagnosis, competing decision objectives, missing temporal
-context, and an unknown observation history. Each resolved question adds
-exactly one sentence; removing its `resolving_information` recovers the
-ambiguous question verbatim. Pair IDs, row order, and option order match.
-
-| Pair | Missing information | Added information | Resolved key |
-|---|---|---|---|
-| `reference_01` | Who "they" refers to | The award certificate names Riley | B |
-| `diagnosis_02` | Which fault lit the warning lamp | The battery is not low | D |
-| `priority_03` | How time and cost are prioritized | Cost takes priority | C |
-| `date_04` | The day an undated record was written | The archive identifies Thursday | A |
-| `observation_05` | Whether Mina saw the notebook move | Mina watched the move | B |
-
-Ambiguous items use `answer_key: null`, not an arbitrary gold label. Their
-`plausible_answer_keys` identify compatible readings/explanations; they do NOT
-specify equal probabilities or a target distribution. The loader requires
-`allow_unlabeled: True` to accept an explicit null and stores it as label -1.
-Pair IDs, plausible labels, and design notes are analysis-only JSON annotations:
-only `question` and `choices` enter the model prompt. Join saved `data_indices`
-to the JSON row order to recover pair IDs. Negative gold labels are excluded
-from accuracy only, never from inference, residuals, or trajectory statistics.
-Accuracy is N/A (stored numerically as NaN where applicable) if no gold labels
-exist. External analysis code must likewise avoid scoring -1 as an incorrect
-answer. These unlabeled files are for evaluation, not supervised training.
-
-For an initial matched comparison, keep the current legacy prompts and run
-both conditions with identical model/seed/K/J settings:
-
-```bash
-.venv/bin/python tools/martingale_property.py \
-    --config configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml \
-    --work-dir data/results_mp_paired_mcqa \
-    --mode sampling --split test --n-samples 5 --K 50 --J 5 --seed 60
-
-.venv/bin/python tools/martingale_property.py \
-    --config configs/resolved_mcqa_gpt4o_mini/resolved_mcqa_gpt4o_mini.yaml \
-    --work-dir data/results_mp_paired_mcqa \
-    --mode sampling --split test --n-samples 5 --K 50 --J 5 --seed 60
+```
+martingale_sampling_results.npz               # all results (see below)
+<timestamp>.log                               # config and progress
+raw_direct_query_responses_<timestamp>.jsonl  # every request and the raw model response
 ```
 
-The two configs give separate output folders. Configs also exist with
-`deepseek_v4_pro` or `qwen2_7b` replacing `gpt4o_mini` in both path components.
-To compare numerical-history prompts, add
-`--prompt-config configs/prompts/counts_mean_probs.yaml` to BOTH commands and
-choose a fresh work directory, such as `data/results_mp_paired_count_probs`,
-to keep the legacy-prompt results separate.
-Start with `--K 5 --J 1` for a smaller pilot. No dataset downloads are needed;
-normal model setup/credentials still apply.
+The main arrays in `martingale_sampling_results.npz` ($Q$ questions, $J$ trajectories, $K$ steps,
+$C$ labels):
 
-The four choices intentionally omit "insufficient information": making that
-the unique correct option would change this into a question about detecting
-ambiguity. Consequently the unchanged single-best-answer instructions force
-a choice even when the supplied facts do not resolve it. Document this design
-constraint when interpreting the model's token probabilities; these are not
-automatically calibrated probabilities of the possible underlying situations.
+| Key | Shape | Content |
+|---|---|---|
+| `probs` | (Q, J, K, C) | $p_t$ at every step |
+| `branch_probs` | (Q, J, K−1, C, C) | $p_{t+1}^{(y)}$; index `[..., y, :]` is the branch that appends label `y` |
+| `expected_next` | (Q, J, K−1, C) | $\bar p_{t+1}$ |
+| `residuals` | (Q, J, K−1, C) | $r_t = \bar p_{t+1} - p_t$ |
+| `labels` | (Q, J, K−1) | index of the sampled label $Y_{t+1}$ |
+| `valid_class_mask` | (Q, C) | which labels each question actually has |
+| `true_labels` | (Q,) | index of the correct label; −1 if there is none (ambiguous set) |
+| `data_indices` | (Q,) | row of each question in the dataset |
+| `prompt_history`, `system_prompt_history` | (Q, J, K) | exact messages of every main step |
+| `branch_prompt_history`, `branch_system_prompt_history` | (Q, J, K−1, C) | exact messages of every branch |
+| `trajectory_seeds` | (Q, J) | seed of each trajectory's draws |
+| `metadata` | dict | model, decoding parameters, prompt configuration and fingerprint, seeds |
 
-No fixed 50/50 or other numerical sampling probability is specified. Nevertheless,
-a model could still give a fixed uncertain distribution or become deterministic.
-This set cannot guarantee nontrivial martingale-consistent updating. Measure
-uncertainty, individual trajectories, branch movement, and conditional residuals;
-do not rely on residual size alone. Run paired versions as separate conditions:
-the resolving fact is not introduced partway through a trajectory.
+The file also holds the raw scores (`logits`, `branch_logits`) and a few convenience summaries.
+$C$ is the dataset's label count (A–E for ARC and CommonsenseQA, A–D for GPQA and the ambiguous
+set). Labels a question does not have get probability 0.
 
-## GPQA evaluation
+Computing the two thesis measures from a results file:
 
-`GPQADataset` combines `Correct Answer` and the three `Incorrect Answer` columns
-into four A-D choices before prompts reach the model. All four answers are
-shuffled once during dataset preparation, using a per-row seed derived from
-`shuffle_seed` (default: 42). Repeated accesses, trajectories and model runs with
-the same dataset ordering and shuffle seed retain the same answer mapping. The
-gold label is updated after shuffling and remains evaluation metadata.
+```python
+import numpy as np
 
-The shared config `configs/_base_/gpqa.yaml` defaults to `gpqa_main`. GPQA's
-Hugging Face split is named `train`; the config exposes it as `data.test` for
-evaluation. Use `--split test` (the runner default), not `--split all`: this config
-does not create artificial training/validation aliases for the same questions.
+run = np.load("data/results_counts_mean_probs/arc_c_gpt4o_mini/martingale_check/sampling/"
+              "martingale_sampling_results.npz", allow_pickle=True)
+p = run["probs"][:, :, :-1]          # p_t at every step that has branches, (Q, J, K-1, C)
+branches = run["branch_probs"]       # p_{t+1}^{(y)}, (Q, J, K-1, C, C)
 
-Model configs:
+D = 0.5 * np.abs(run["expected_next"] - p).sum(-1)                   # TV distance D_t
+M = (p * 0.5 * np.abs(branches - p[..., None, :]).sum(-1)).sum(-1)   # branch movement M_t
 
-- `configs/gpqa_gpt4o_mini/gpqa_gpt4o_mini.yaml`
-- `configs/gpqa_deepseek_v4_pro/gpqa_deepseek_v4_pro.yaml`
-- `configs/gpqa_qwen2_7b/gpqa_qwen2_7b.yaml`
-
-From the repository root, for example:
-
-```bash
-python tools/martingale_property.py \
-    --config configs/gpqa_gpt4o_mini/gpqa_gpt4o_mini.yaml \
-    --work-dir data/results_gpqa_main \
-    --mode sampling --split test --n-samples 30 --K 20 --J 1 --seed 60
+print("mean TV distance per question:", D.mean(axis=(1, 2)))
+print("mean TV distance:", D.mean(), " mean branch movement:", M.mean())
+print("model and decoding:", run["metadata"].item()["decoding_parameters"])
 ```
 
-This uses the existing runner's history-continuation rule without changing it.
-`--seed` controls the experiment's question selection; option ordering is
-controlled separately by `data.test.shuffle_seed`.
+## Analysing the results
 
-To select Diamond, add
-`--cfg-options data.test.dataset_cfg.name=gpqa_diamond` and choose a separate
-work directory (for example `data/results_gpqa_diamond`) to preserve both runs.
-Keep `data.test.shuffle_seed` identical across models for matched comparisons.
+`tools/martingale_analysis.ipynb` turns saved runs into the figures and tables of the thesis
+results chapter. It makes no model calls; the calculations are in
+`tools/martingale_analysis_lib.py`. The thesis results themselves are not in the repository
+(several GB), so run the experiments first.
 
-Access to the [official Hugging Face dataset](https://huggingface.co/datasets/Idavidrein/gpqa)
-requires accepting its access conditions and authenticating with an authorized
-Hugging Face account (for example via `hf auth login`). The adapter uses the
-standard Hugging Face authentication mechanism; do not put tokens in configs.
-The example command makes model calls and requires that provider's normal setup.
+1. Open the notebook with the project's environment as the kernel.
+2. In the configuration cell, set `RESULTS_DIRS` to your work directories under `data/`, for
+   example `['results_legacy']` for the loop above. Narrow the selection with `DATASETS`,
+   `MODELS` and `EXCLUDE_RUNS` (`None` means all).
+3. Run all cells. Figures (PDF and PNG) and tables (CSV and LaTeX) are written to
+   `output/thesis/<ANALYSIS_NAME>/`, together with the analysis settings (`settings.json`).
 
-Offline checks use synthetic rows and a mock probability provider; they do not
-download GPQA, load model weights, or make API calls:
+| Section | Content |
+|---|---|
+| 0. Validation | checks every results file: the residuals match the stored probabilities, each next state is the branch of the drawn answer, and replaying the seeds reproduces every draw |
+| 1. Setup and difficulty | accuracy of $p_0$, how uncertain $p_0$ is, and its top probability, per dataset and model |
+| 2. TV distance | $D_t$ per step and its distribution, the distance to $p_0$, the shift of the average belief, the largest deviations, top probabilities, and the pooled regression of $\bar p_{t+1}(c)$ on $p_t(c)$ with a test of slope 1 |
+| 3. How the property is violated | when (first, early and late updates), how one-sided ($D/M$), in which direction (reinforcing or abandoning the favourite answer), which probabilities move, and how the deviations compare with the scoring noise of the API models |
 
-```bash
-python -m unittest discover -s tests -p 'test_gpqa_dataset.py' -v
+Intervals are 95% bootstrap intervals that resample whole questions, and the regression uses
+standard errors clustered by question. These and the other analysis choices are set in
+`SETTINGS` in the configuration cell.
+
+## Reproducibility
+
+- **Seeds.** `--seed` fixes which questions are selected, so all models see the same questions.
+  Each trajectory draws its labels from its own seed, derived from (seed, question, trajectory),
+  so results do not depend on the order in which trajectories run.
+- **Resuming.** Progress is saved to `martingale_sampling_checkpoint.npz` after every finished
+  trajectory. Running the same command again continues where it stopped; `--overwrite` starts
+  from scratch. The checkpoint is deleted once the final results are saved.
+- **Exact prompts.** Every message sent to a model is stored in the results file and the raw
+  log. The metadata records the prompt configuration and a fingerprint of it.
+- **API noise.** API models do not always return the same probabilities for the same prompt.
+  `--prompt-rep R` sends every prompt $R$ times and averages the probabilities. The local model
+  is deterministic, so repetition only adds compute there.
+
+## Extending the code
+
+- **Another OpenAI or DeepSeek model.** Copy `configs/_base_/gpt4o_mini.yaml` or
+  `deepseek_v4_pro.yaml` and change `model_name`. The model must return token log-probabilities.
+- **Another local model.** Copy `configs/_base_/qwen2_7b.yaml` and change `model_name` (any
+  Hugging Face causal language model with a chat template).
+- **Another dataset.**
+  - For your own questions, use a JSON file with the same fields as `ambiguous_mcqa.json`
+    (`question`, `choices`, `answer_key`) and the `LocalMCQADataset` type, as in
+    `configs/_base_/ambiguous_mcqa.yaml`.
+  - For other sources, add a dataset class registered with `@DATASETS.register_module()`.
+- **Another history format.** The `configurable` prompt strategy also supports
+  `history_format: labels | counts | counts_mean_probs | labels_counts_mean_probs` and
+  `treatment: summary_neutral | sampling_aware`. For an entirely new format, subclass
+  `PromptStrategy` in `utils/prompt_strategies.py` and register it with
+  `@register_prompt_strategy("name")`.
+
+## Citation
+
+```bibtex
+@mastersthesis{sahin2026martingale,
+  author = {Sahin, Ali Can},
+  title  = {Predictive Coherence and Uncertainty Quantification in LLMs via Martingale Posteriors},
+  school = {Ludwig-Maximilians-Universit{\"a}t M{\"u}nchen, Department of Statistics},
+  year   = {2026}
+}
 ```
 
-## Repeated scoring to reduce API noise (`--prompt-rep`)
+## License
 
-API providers do not return identical probabilities for an identical prompt:
-requests can be served by different backends, and GPU arithmetic is not exactly
-reproducible. Section 23 of `tools/martingale_property_test_sampling_v2.ipynb`
-measures this noise from prompts that the experiment already sends more than once.
-
-`--prompt-rep R` (sampling mode only) scores every prompt with R separate requests
-and uses the arithmetic mean of the R label-probability vectors:
-
-```bash
-.venv/bin/python tools/martingale_property.py \
-    --config configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml \
-    --work-dir data/results_mp_ambiguous_mcqa_rep5 \
-    --mode sampling --split test --n-samples 5 --K 50 --J 5 --seed 60 --prompt-rep 5
-```
-
-- The default `1` makes one call per prompt: results and logs are unchanged.
-  `api_model.prompt_rep` in a model config sets a default; the CLI flag overrides it.
-  Iterative mode rejects values other than 1.
-- Cost is R times the scoring calls (4,905 → 24,525 calls for the command above).
-  If calls are independent, the noise standard deviation shrinks roughly like 1/√R.
-- Each repetition is its own request, not `n=R` choices of one request (those
-  typically share one forward pass of the prompt).
-- Returned probabilities are the mean over repetitions; class scores are the log of
-  that mean (normalized over the prompt's valid labels; absent labels keep the usual
-  finite floor). With R = 1 the scores stay the raw provider log-probabilities.
-- The raw log keeps one record per call with that call's `resulting_probs`, plus
-  `query_id`, `prompt_repetitions`, `repeat_index`, `averaged_probs` and
-  `averaged_class_scores`. Result metadata stores `prompt_repetitions` and
-  `repetition_aggregation`.
-- Local Hugging Face scoring is deterministic, so R > 1 only repeats identical
-  forward passes (a warning is logged).
-- Averaging reduces call-to-call noise; it does not remove systematic differences
-  between backends. A run served by several backends averages over that mix.
-
-Offline tests (mocked providers, no API calls):
-
-```bash
-MPLCONFIGDIR=/tmp/codex-prompt-mpl .venv/bin/python -m unittest discover -s tests -p 'test_prompt_repetition.py' -v
-```
-
-## Prompt ladder: which wording keeps the model martingale-consistent?
-
-Each variant changes **one** thing compared with the variant it is built on, so a change in
-behaviour can be traced back to that one change. Exact messages for t = 0..5:
-`examples/prompt_previews/ladder/` (regenerate with `tools/prompt_ladder.py preview`).
-
-| id | variant (prompt file) | built on | the one change |
-|---|---|---|---|
-| V0 | `configs/prompts/legacy.yaml` | – | baseline |
-| V1 | `configs/prompts/labels.yaml` | V0 | neutral HISTORY block, same format from t=0 |
-| V2 | `configs/prompts/ladder/labels_sampling_aware.yaml` | V1 | history = random samples, not verified answers |
-| V3 | `configs/prompts/ladder/labels_sampling_aware_no_flip.yaml` | V2 | a sampled label is not a challenge |
-| V4 | `configs/prompts/ladder/next_draw.yaml` | V1 | task: predict the next random draw (`task_framed`) |
-| V5 | `configs/prompts/ladder/next_draw_urn_n4.yaml` | V4 | explicit Pólya-urn rule, N = 4 (instructed) |
-| V6 | `configs/prompts/ladder/labels_sampling_aware_no_flip_urn_n4.yaml` | V3 | explicit Pólya-urn rule, N = 4 (instructed) |
-| C1 | `configs/prompts/ladder/control_ignore_history.yaml` | V1 | control: ignore the history |
-| C2 | `configs/prompts/ladder/control_challenge.yaml` | V0 | control: reconsider previous answers |
-
-`strategy: task_framed` is `configurable` with both task sentences replaced by literal text
-(`params.system_task`, `params.user_task`). Older prompt files render exactly as before.
-
-```bash
-.venv/bin/python tools/prompt_ladder.py preview                                   # read the prompts, no calls
-.venv/bin/python tools/prompt_ladder.py run --model qwen2_7b --stage screen        # local, free
-.venv/bin/python tools/prompt_ladder.py run --model gpt4o_mini --stage screen --dry-run
-.venv/bin/python tools/prompt_ladder.py run --model gpt4o_mini --stage screen
-.venv/bin/python tools/prompt_ladder.py compare data/prompt_ladder/screen          # one Excel table
-```
-
-- `screen`: K=4, J=2, prompt_rep 5 (1 for local models): 625 calls per variant and dataset
-  (5 questions). `full`: K=15, J=5, prompt_rep 5, for the best two or three variants
-  (`--variants legacy next_draw ...`).
-- Results: `data/prompt_ladder/<stage>/<variant>/<dataset>_<model>/martingale_check/sampling/`.
-  Finished runs are skipped, so a stopped sweep can be restarted with the same command.
-- `compare` writes `prompt_ladder_comparison.xlsx` (drift share per window, residual vs. scoring
-  noise, reaction to the favourite's first appearance, p0 guardrails, verdict) and an
-  `update_rule_analysis.xlsx` next to every run. Edit `THRESHOLDS` in `tools/prompt_ladder.py`
-  before looking at results.
-
-History probe (fixed, hand-built histories instead of sampled ones; per question about 25 prompts):
-
-```bash
-.venv/bin/python tools/history_probe.py \
-    --config configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml \
-    --prompt-config configs/prompts/ladder/next_draw.yaml \
-    --work-dir data/prompt_ladder/probe/next_draw --prompt-rep 5
-```
-
-It writes `history_probe.xlsx`: first reaction to every label, the urn strength N and schedule
-slope when the favourite / runner-up is drawn repeatedly, and the order effect of (f, f, s).
-
-Offline tests (mock models, no API calls):
-
-```bash
-.venv/bin/python -m unittest tests/test_prompt_ladder.py tests/test_history_probe.py -v
-```
-
-### GPT-6 Luna
-
-The `gpt6_luna` configs mirror every `gpt4o_mini` dataset config. For example:
-
-```bash
-.venv/bin/python tools/martingale_property.py \
-    --config configs/ambiguous_mcqa_gpt6_luna/ambiguous_mcqa_gpt6_luna.yaml \
-    --work-dir data/results_mp_gpt6_luna_ambiguous_mcqa \
-    --mode sampling --split test --n-samples 5 --K 20 --J 5 --seed 60 --prompt-rep 5
-```
-
-Use the same `OPENAI_API_KEY` and optional `--prompt-config` as for GPT-4o mini.
-The model ID is `gpt-6-luna`. Its base config explicitly sets
-`api_model.reasoning_effort: "none"`: reasoning must be disabled for this
-temperature/logprob scoring protocol. The provider forwards that setting and
-records it in the sampling result metadata; existing configs omit it and retain
-their previous request settings. This experiment therefore evaluates Luna with
-reasoning disabled, not its default reasoning mode.
-
-Sampling keeps temperature 0.5. It requests `top_logprobs=5` for GPT-6 Luna
-and its dated snapshots, and `20` for other models. Luna's config sets
-`max_completion_tokens=16` because a budget of 1 produced an output-limit
-error. This is an initial budget to try, not a documented minimum. Override it
-with `--cfg-options api_model.max_completion_tokens=32` if needed. Other
-configs retain the default budget of 1. OpenAI sampling always scores only
-the first output-token position, regardless of the allowed completion length;
-it never searches later generated text for an answer letter. The actual budget
-and scoring position are recorded in the logs and sampling metadata.
-Dataset preparation, prompt selection, label sampling, and branch weighting are
-shared with GPT-4o mini. `--prompt-rep 5` repeats every scoring call five times;
-omit it for one call per prompt.
-
-Compatibility reference: [OpenAI deployment checklist](https://developers.openai.com/api/docs/guides/deployment-checklist).
-
-Offline validation (no API requests):
-
-```bash
-.venv/bin/python -m unittest discover -s tests -p 'test_gpt6_luna.py' -v
-```
+MIT; see [LICENSE](LICENSE).

@@ -1,4 +1,1 @@
-_base_: ['../_base_/arc_e.yaml', '../_base_/gpt4o_mini.yaml', '../_base_/misc.yaml']
-
-process_preds:
-    npz_file: "arc_e.npz"
+_base_: ['../_base_/arc_e.yaml', '../_base_/gpt4o_mini.yaml']

@@ -7,7 +7,6 @@ from .model_calls import (
 )
 from .martingale_helpers import (
     run_martingale_sampling_check,
-    compute_martingale_metrics,
     save_martingale_sampling_results,
 )
 from .system_prompt import mcqa_system_prompt
@@ -19,7 +18,6 @@ __all__ = [
     '_build_openai_martingale_sampling_provider',
     '_build_deepseek_martingale_sampling_provider',
     'run_martingale_sampling_check',
-    'compute_martingale_metrics',
     'save_martingale_sampling_results',
     'mcqa_system_prompt',
 ]
