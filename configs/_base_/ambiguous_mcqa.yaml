@@ -5,5 +5,4 @@ data:
         data_file: data/datasets/ambiguous_mcqa.json
         n_labels: 4
         allow_unlabeled: True
-        add_space: True
         subset_size: null

@@ -56,7 +56,7 @@ class LocalMCQADatasetTests(unittest.TestCase):
             'Return the label of the correct answer for the question below.\n\n'
             'Question: What is 2 + 2?\nChoices:\nA) 3\nB) 4\nC) 5\nD) 6\nAnswer:')
 
-    def test_subset_paths_and_collation(self):
+    def test_subset_and_paths(self):
         dataset = LocalMCQADataset(DATA_FILE, subset_size=100)
         self.assertEqual(len(dataset), 5)
         self.assertEqual(len(LocalMCQADataset(DATA_FILE, subset_size=2)), 2)
@@ -64,9 +64,6 @@ class LocalMCQADatasetTests(unittest.TestCase):
         relative = LocalMCQADataset(AMBIGUOUS_FILE, allow_unlabeled=True)
         absolute = LocalMCQADataset(str(ROOT / AMBIGUOUS_FILE), allow_unlabeled=True)
         self.assertEqual([relative[i] for i in range(len(relative))], [absolute[i] for i in range(len(absolute))])
-        batch = dataset.get_collate_fn()([dataset[0], dataset[1]])
-        self.assertEqual(batch['labels'].tolist(), [1, 3])
-        self.assertEqual(batch['prompts'], [dataset[0]['prompt'], dataset[1]['prompt']])
 
     def test_invalid_rows_fail_before_inference(self):
         good = {'question': 'Question?', 'choices': ['one', 'two', 'three', 'four'], 'answer_key': 'A'}

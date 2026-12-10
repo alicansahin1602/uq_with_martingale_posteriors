@@ -8,7 +8,6 @@ from datasets import Dataset
 
 from .builder import DATASETS
 from .classification import ClassificationDataset
-from .dataset_utils import qa_dataset_collate_fn
 
 
 @DATASETS.register_module()
@@ -33,11 +32,8 @@ class LocalMCQADataset(ClassificationDataset):
     def __init__(
         self,
         data_file: str,
-        tokenizer=None,
         n_labels: int = 4,
-        add_space: bool = True,
         subset_size: Optional[int] = None,
-        noisy_level: Optional[float] = None,
         allow_unlabeled: bool = False,
     ):
         if not 2 <= n_labels <= 26:
@@ -84,10 +80,7 @@ class LocalMCQADataset(ClassificationDataset):
         data_set = Dataset.from_list(rows)
         if subset_size is not None:
             data_set = data_set.select(range(min(subset_size, len(data_set))))
-        super().__init__(
-            data_set, tokenizer, n_labels=n_labels, preamble=self.preamble,
-            add_space=add_space, numerical=False, noisy_level=noisy_level,
-        )
+        super().__init__(data_set, n_labels=n_labels, preamble=self.preamble)
 
     def __getitem__(self, index):
         sample = self.dataset[index]
@@ -95,22 +88,13 @@ class LocalMCQADataset(ClassificationDataset):
             f'{label}) {text}'
             for label, text in zip(self.label_chars, sample['choices'])
         )
-        label = int(sample['label'])
-        if self.label_ptb is not None and label >= 0:
-            label = self.label_ptb.process_label(index, label)
         return {
             'prompt': self.preamble.format(question=sample['question'], choices=choices),
-            'label': label,
+            'label': int(sample['label']),
         }
-
-    def get_collate_fn(self):
-        return qa_dataset_collate_fn
 
     def get_data_indices(self):
         return self.dataset['row_id']
-
-    def get_input_text(self):
-        return self.dataset['question']
 
     def get_true_labels(self):
         return list(self.dataset['label'])

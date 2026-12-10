@@ -4,7 +4,6 @@ import re
 import time
 import uuid
 import torch
-from types import SimpleNamespace
 import numpy as np
 import openai
 from typing import Callable, List, Optional, Tuple
@@ -12,15 +11,10 @@ from openai import PermissionDeniedError
 from .system_prompt import mcqa_system_prompt
 from .prompt_types import RenderedPrompt
 
-from google import genai
-from google.genai import types
-from google.genai.errors import APIError as GoogleAPIError
-
 
 # ---------------------------------------------------------------------------
 # Helper functions
 # ---------------------------------------------------------------------------
-_TRANSIENT_STATUS_CODES = {500, 502, 503, 504}
 _MAX_TRANSIENT_DELAY = 60.0   # seconds; caps the wait after network and server errors
 
 
@@ -28,26 +22,22 @@ def _retry_with_backoff(fn: Callable, max_retries: int = 10, base_delay: float =
     """Call fn(), retrying temporary failures with exponential backoff.
 
     Retried:
-      * rate limits (openai.RateLimitError, Google 429): waits 1, 2, 4, ... s, as before;
+      * rate limits (openai.RateLimitError): waits 1, 2, 4, ... s;
       * temporary network and server failures: dropped connections and timeouts
         (openai.APIConnectionError, which includes APITimeoutError) and server errors
-        (openai.InternalServerError, Google 500/502/503/504). Their waits are capped at
-        60 s, so 10 attempts wait about 4 minutes in total before giving up.
-    Everything else (bad request, authentication, permission, other Google errors)
-    is re-raised immediately rather than burning retries on a non-transient failure.
+        (openai.InternalServerError). Their waits are capped at 60 s, so 10 attempts
+        wait about 4 minutes in total before giving up.
+    Everything else (bad request, authentication, permission) is re-raised
+    immediately rather than burning retries on a non-transient failure.
     The OpenAI client additionally retries twice internally on each attempt.
     """
     for attempt in range(max_retries):
         try:
             return fn()
-        except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError,
-                GoogleAPIError) as e:
-            google_code = getattr(e, "code", None) if isinstance(e, GoogleAPIError) else None
-            if isinstance(e, GoogleAPIError) and google_code != 429 and google_code not in _TRANSIENT_STATUS_CODES:
-                raise
+        except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError) as e:
             if attempt == max_retries - 1:
                 raise
-            rate_limited = isinstance(e, openai.RateLimitError) or google_code == 429
+            rate_limited = isinstance(e, openai.RateLimitError)
             delay = base_delay * (2 ** attempt)
             if not rate_limited:
                 delay = min(delay, _MAX_TRANSIENT_DELAY)
@@ -138,49 +128,6 @@ def _label_log_scores_from_top_logprobs(
         "top_logprob_cutoff": cutoff,
         "unquantified_token_count": sentinel_count,
     }
-
-
-def _label_probs_from_top_logprobs(top_logprobs, label_chars: List[str]) -> np.ndarray:
-    """Turn one token position's top_logprobs list into a normalized
-    per-class probability vector.
-
-    Multiple raw token spellings can normalize to the same label (e.g. "A",
-    " A", "a" all mean class A). These are combined via logsumexp -- i.e.
-    their actual probability mass is summed -- rather than naively keying a
-    dict by the normalized token, which silently lets whichever variant
-    happens to appear LAST in the list win. That bug is real and severe:
-    top_logprobs is sorted by descending confidence, so a near-zero-probability
-    lowercase/whitespace variant appearing later would clobber the correct,
-    dominant entry (e.g. "A" at ~99.9999% getting overwritten by "a" at
-    ~0.00006%, making some unrelated class look dominant after renormalizing).
-    """
-    scores, _ = _label_log_scores_from_top_logprobs(
-        top_logprobs, label_chars, strip_punctuation=False
-    )
-    raw = np.exp(scores - scores.max())
-    return raw / raw.sum()
-
-
-def _first_label_probs(content, label_chars: List[str]) -> np.ndarray:
-    """Scan a Chat Completions logprobs.content list for the first token that
-    resolves to a valid label, and return the normalized per-class
-    probability vector at that position (see _label_probs_from_top_logprobs).
-
-    Blindly trusting content[0] breaks whenever anything precedes the answer
-    token (e.g. reasoning-mode responses, a leading space/punctuation token) --
-    this scans instead, and only falls back to content[0] if nothing in the
-    whole response matches (preserving the old behavior as a last resort).
-    Returns a uniform distribution if content is empty/None.
-    """
-    n_classes = len(label_chars)
-    if not content:
-        return np.full(n_classes, 1.0 / n_classes, dtype=np.float64)
-    label_set = set(label_chars)
-    for entry in content:
-        tok = entry.token.strip().strip(".,:;)").upper()
-        if tok in label_set:
-            return _label_probs_from_top_logprobs(entry.top_logprobs, label_chars)
-    return _label_probs_from_top_logprobs(content[0].top_logprobs, label_chars)
 
 
 def _martingale_sampling_label_logits_and_probs(
@@ -534,710 +481,8 @@ def _score_api_sampling_request(
 
 
 # ---------------------------------------------------------------------------
-# Iterative Method Builders
-# ---------------------------------------------------------------------------
-
-#def _build_hf_provider(
-#    model,
-#    tokenizer,
-#    target_ids: torch.Tensor,
-#    tokenizer_run_cfg: dict,
-#    device: torch.device,
-#) -> Callable[[List[str]], np.ndarray]:
-#    """HuggingFace open-source provider: batched forward pass over logits."""
-#    @torch.no_grad()
-#    def get_probs(prompts: List[str]) -> np.ndarray:
-#        inputs = tokenizer(prompts, **tokenizer_run_cfg).to(device)
-#        logits = model(**inputs).logits[:, -1, target_ids]  # (B, n_classes)
-#        return F.softmax(logits.float(), dim=-1).cpu().numpy()
-#    return get_probs
-
-# Hugging Face router (API) provider -- disabled; open-source models now run locally.
-#def _build_hf_provider(
-#    model_name: str,
-#    label_chars: List[str],
-#    use_logprobs: bool,
-#    n_api_samples: int,
-#    api: str = None,
-#    raw_log_path: Optional[str] = None,
-#) -> Callable[[List[str]], np.ndarray]:
-#    """HuggingFace provider.
-#
-#    use_logprobs=True  — one API call per prompt using top_logprobs (fast, exact).
-#    use_logprobs=False — n_api_samples calls per prompt using temperature sampling.
-#    """
-#
-#    client = openai.OpenAI(api_key=api, base_url="https://router.huggingface.co/v1")
-#    n_classes = len(label_chars)
-#
-#    def get_probs(prompts: List[str]) -> np.ndarray:
-#        probs = np.zeros((len(prompts), n_classes), dtype=np.float64)
-#        for i, prompt in enumerate(prompts):
-#            valid_labels, valid_mask, valid_indices = _prompt_label_info(
-#                prompt, label_chars
-#            )
-#            if use_logprobs:
-#                try:
-#                    resp = _retry_with_backoff(lambda: client.chat.completions.create(
-#                        model=f'{model_name}:cheapest',
-#                        messages=[{
-#                            "role": "system",
-#                            "content": mcqa_system_prompt(len(valid_labels))
-#                        }, {
-#                            "role": "user",
-#                            "content": prompt
-#                        }],
-#                        #max_tokens=1024 * 4,
-#                        #extra_body={"thinking": {"type": "enabled"}},
-#                        logprobs=True,
-#                        top_logprobs=20,
-#                        temperature=0.5
-#                    ))
-#                except PermissionDeniedError as e:
-#                    print("status_code:", getattr(e, "status_code", None))
-#                    print("message:", str(e))
-#                    print("body:", getattr(e, "body", None))
-#                    raise
-#
-#                content = resp.choices[0].logprobs.content if resp.choices[0].logprobs else None
-#                local_probs = _first_label_probs(content, valid_labels)
-#                probs[i] = _embed_prompt_probabilities(
-#                    local_probs, valid_indices, n_classes
-#                )
-#
-#                _log_raw_response(raw_log_path, {
-#                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-#                    "provider": "openai_iterative",
-#                    "model_name": model_name,
-#                    "prompt_index": i,
-#                    "use_logprobs": True,
-#                    "prompt": prompt,
-#                    "valid_labels": valid_labels,
-#                    "valid_class_mask": valid_mask.tolist(),
-#                    "finish_reason": resp.choices[0].finish_reason,
-#                    "reasoning_content_len": len(getattr(resp.choices[0].message, "reasoning_content", None) or ""),
-#                    "message_content": resp.choices[0].message.content or "",
-#                    "has_logprobs_content": content is not None,
-#                    "n_logprob_entries": len(content) if content else 0,
-#                    "resulting_probs": probs[i].tolist(),
-#                    "raw_response": resp.model_dump() if hasattr(resp, "model_dump") else str(resp),
-#                })
-#            else:
-#                counts = np.zeros(n_classes, dtype=np.float64)
-#                for _ in range(n_api_samples):
-#                    try:
-#                        resp = _retry_with_backoff(lambda: client.chat.completions.create(
-#                            model=model_name,
-#                            messages=[{
-#                                "role": "system",
-#                                "content": mcqa_system_prompt(len(valid_labels))
-#                            }, {
-#                                "role": "user",
-#                                "content": prompt
-#                            }],
-#                            max_tokens=1024,
-#                            logprobs=True,
-#                            top_logprobs=20,
-#                        ))
-#                    except PermissionDeniedError as e:
-#                        print("status_code:", getattr(e, "status_code", None))
-#                        print("message:", str(e))
-#                        print("body:", getattr(e, "body", None))
-#                        raise
-#
-#                    ans = resp.choices[0].message.content.strip().upper()
-#                    if ans in valid_labels:
-#                        counts[label_chars.index(ans)] += 1
-#                    else:
-#                        counts[valid_indices] += 1.0 / len(valid_labels)
-#                probs[i] = counts / counts.sum()
-#        return probs
-#
-#    return get_probs
-
-def _build_local_hf_provider(
-    model_name: str,
-    model,
-    tokenizer,
-    label_chars: List[str],
-    use_logprobs: bool,
-    n_samples: int,
-    temperature: float = 0.5,
-    max_new_tokens: int = 16,
-    top_logprobs: int = 20,
-    raw_log_path: Optional[str] = None,
-) -> Callable[[List[str]], np.ndarray]:
-    """Local Hugging Face provider (iterative method).
-
-    Mirrors _build_openai_provider / _build_deepseek_provider, with the model
-    running locally instead of behind an API:
-
-    use_logprobs=True  — one generate() call per prompt batch; the top_logprobs
-        most likely tokens at every generated position play the role of the
-        API's logprobs.content, and _first_label_probs picks the first
-        position that resolves to a valid label.
-    use_logprobs=False — n_samples sampled completions per prompt; the parsed
-        answers are counted, invalid answers spread uniformly over the
-        prompt's valid labels.
-
-    Prompts are formatted with the tokenizer's chat template (system prompt +
-    user prompt + generation prompt), like the messages sent to the APIs.
-    """
-    if temperature <= 0:
-        raise ValueError("temperature must be greater than zero.")
-    if tokenizer.chat_template is None:
-        raise ValueError(
-            f"Tokenizer of {model_name!r} has no chat template; the system / "
-            "user message format of the iterative providers cannot be built."
-        )
-
-    n_classes = len(label_chars)
-    model.eval()
-    tokenizer.padding_side = "left"
-
-    def _encode(prompts: List[str], valid_label_lists: List[List[str]]) -> dict:
-        conversations = [
-            [
-                {"role": "system", "content": mcqa_system_prompt(len(valid_labels))},
-                {"role": "user", "content": prompt},
-            ]
-            for prompt, valid_labels in zip(prompts, valid_label_lists)
-        ]
-        batch = tokenizer.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            padding=True,
-            return_tensors="pt",
-            return_dict=True,
-        )
-        return {name: tensor.to(model.device) for name, tensor in batch.items()}
-
-    def _parse_answer(text: str) -> str:
-        # Local (especially base) models may keep generating after the letter,
-        # so only the first whitespace-separated token is taken as the answer.
-        stripped = text.strip()
-        if not stripped:
-            return ""
-        return stripped.split(maxsplit=1)[0].strip(".,:;)").upper()
-
-    def get_probs(prompts: List[str]) -> np.ndarray:
-        probs = np.zeros((len(prompts), n_classes), dtype=np.float64)
-        label_info = [_prompt_label_info(prompt, label_chars) for prompt in prompts]
-        valid_label_lists = [info[0] for info in label_info]
-        batch = _encode(prompts, valid_label_lists)
-        prompt_len = batch["input_ids"].shape[1]
-
-        if use_logprobs:
-            with torch.inference_mode():
-                out = model.generate(
-                    **batch,
-                    do_sample=True,
-                    temperature=temperature,
-                    max_new_tokens=max_new_tokens,
-                    output_logits=True,
-                    return_dict_in_generate=True,
-                    pad_token_id=tokenizer.pad_token_id,
-                )
-            generated = out.sequences[:, prompt_len:].cpu()
-            # (steps, B, V) raw logits -> temperature-scaled log probabilities
-            step_logprobs = [
-                torch.log_softmax(step.float() / temperature, dim=-1)
-                for step in out.logits
-            ]
-
-            for i, prompt in enumerate(prompts):
-                valid_labels, valid_mask, valid_indices = label_info[i]
-
-                # Rebuild an API-style logprobs.content list for this prompt.
-                content = []
-                for step, token_id in enumerate(generated[i].tolist()):
-                    if token_id == tokenizer.pad_token_id or token_id == tokenizer.eos_token_id:
-                        break
-                    top_lp, top_ids = torch.topk(step_logprobs[step][i], k=top_logprobs)
-                    content.append(SimpleNamespace(
-                        token=tokenizer.decode([token_id]),
-                        logprob=float(step_logprobs[step][i, token_id]),
-                        top_logprobs=[
-                            SimpleNamespace(token=tokenizer.decode([tid]), logprob=float(lp))
-                            for tid, lp in zip(top_ids.tolist(), top_lp.tolist())
-                        ],
-                    ))
-
-                local_probs = _first_label_probs(content, valid_labels)
-                probs[i] = _embed_prompt_probabilities(
-                    local_probs, valid_indices, n_classes
-                )
-
-                _log_raw_response(raw_log_path, {
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    "provider": "local_hf_iterative",
-                    "model_name": model_name,
-                    "prompt_index": i,
-                    "use_logprobs": True,
-                    "prompt": prompt,
-                    "valid_labels": valid_labels,
-                    "valid_class_mask": valid_mask.tolist(),
-                    "temperature": float(temperature),
-                    "message_content": tokenizer.decode(generated[i], skip_special_tokens=True),
-                    "has_logprobs_content": len(content) > 0,
-                    "n_logprob_entries": len(content),
-                    "logprobs_content": [
-                        {
-                            "token": entry.token,
-                            "logprob": entry.logprob,
-                            "top_logprobs": [
-                                {"token": t.token, "logprob": t.logprob}
-                                for t in entry.top_logprobs
-                            ],
-                        }
-                        for entry in content
-                    ],
-                    "resulting_probs": probs[i].tolist(),
-                })
-        else:
-            with torch.inference_mode():
-                sequences = model.generate(
-                    **batch,
-                    do_sample=True,
-                    temperature=temperature,
-                    max_new_tokens=max_new_tokens,
-                    num_return_sequences=n_samples,
-                    pad_token_id=tokenizer.pad_token_id,
-                )
-            # generate() repeats each prompt n_samples times consecutively.
-            texts = tokenizer.batch_decode(
-                sequences[:, prompt_len:], skip_special_tokens=True
-            )
-
-            for i, prompt in enumerate(prompts):
-                valid_labels, valid_mask, valid_indices = label_info[i]
-                counts = np.zeros(n_classes, dtype=np.float64)
-                for sample_idx in range(n_samples):
-                    text = texts[i * n_samples + sample_idx]
-                    ans = _parse_answer(text)
-
-                    if ans in valid_labels:
-                        counts[label_chars.index(ans)] += 1
-                    else:
-                        counts[valid_indices] += 1.0 / len(valid_labels)
-
-                    _log_raw_response(raw_log_path, {
-                        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                        "provider": "local_hf_direct_sampling",
-                        "model_name": model_name,
-                        "prompt_index": i,
-                        "sample_index": sample_idx,
-                        "use_logprobs": False,
-                        "prompt": prompt,
-                        "valid_labels": valid_labels,
-                        "valid_class_mask": valid_mask.tolist(),
-                        "temperature": float(temperature),
-                        "message_content": text,
-                        "parsed_answer": ans,
-                        "matched_label": ans in valid_labels,
-                    })
-                probs[i] = counts / counts.sum()
-        return probs
-
-    return get_probs
-
-
-def _openai_scoring_reasoning_options(reasoning_effort: Optional[str]) -> dict:
-    """Keep legacy requests unchanged; disable reasoning for Luna logprob scoring.
-
-    This pipeline requests logprobs (and temperature), so reasoning-enabled
-    settings are incompatible. YAML must use the string "none", not null.
-    """
-    if reasoning_effort is None:
-        return {}
-    if reasoning_effort != "none":
-        raise ValueError('MCQA logprob scoring requires reasoning_effort="none" when specified.')
-    return {"reasoning_effort": "none"}
-
-
-def _build_openai_provider(
-    model_name: str,
-    label_chars: List[str],
-    use_logprobs: bool,
-    n_api_samples: int,
-    api: str = None,
-    raw_log_path: Optional[str] = None,
-    reasoning_effort: Optional[str] = None,
-) -> Callable[[List[str]], np.ndarray]:
-    """OpenAI provider.
-
-    use_logprobs=True  — one API call per prompt using top_logprobs (fast, exact).
-    use_logprobs=False — n_api_samples calls per prompt using temperature sampling.
-    """
-
-    reasoning_options = _openai_scoring_reasoning_options(reasoning_effort)
-    client = openai.OpenAI(api_key=api)
-    n_classes = len(label_chars)
-
-    def get_probs(prompts: List[str]) -> np.ndarray:
-        probs = np.zeros((len(prompts), n_classes), dtype=np.float64)
-        for i, prompt in enumerate(prompts):
-            valid_labels, valid_mask, valid_indices = _prompt_label_info(
-                prompt, label_chars
-            )
-            if use_logprobs:
-                try:
-                    resp = _retry_with_backoff(lambda: client.chat.completions.create(
-                        model=model_name,
-                        messages=[{
-                            "role": "system",
-                            "content": mcqa_system_prompt(len(valid_labels))
-                        }, {
-                            "role": "user",
-                            "content": prompt
-                        }],
-                        #max_tokens=1024 * 4,
-                        #extra_body={"thinking": {"type": "enabled"}},
-                        logprobs=True,
-                        top_logprobs=20,
-                        temperature=0.5,
-                        **reasoning_options,
-                    ))
-                except PermissionDeniedError as e:
-                    print("status_code:", getattr(e, "status_code", None))
-                    print("message:", str(e))
-                    print("body:", getattr(e, "body", None))
-                    raise
-
-                content = resp.choices[0].logprobs.content if resp.choices[0].logprobs else None
-                local_probs = _first_label_probs(content, valid_labels)
-                probs[i] = _embed_prompt_probabilities(
-                    local_probs, valid_indices, n_classes
-                )
-
-                _log_raw_response(raw_log_path, {
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    "provider": "openai_iterative",
-                    **reasoning_options,
-                    "model_name": model_name,
-                    "prompt_index": i,
-                    "use_logprobs": True,
-                    "prompt": prompt,
-                    "valid_labels": valid_labels,
-                    "valid_class_mask": valid_mask.tolist(),
-                    "finish_reason": resp.choices[0].finish_reason,
-                    "reasoning_content_len": len(getattr(resp.choices[0].message, "reasoning_content", None) or ""),
-                    "message_content": resp.choices[0].message.content or "",
-                    "has_logprobs_content": content is not None,
-                    "n_logprob_entries": len(content) if content else 0,
-                    "resulting_probs": probs[i].tolist(),
-                    "raw_response": resp.model_dump() if hasattr(resp, "model_dump") else str(resp),
-                })
-            else:
-                counts = np.zeros(n_classes, dtype=np.float64)
-                for _ in range(n_api_samples):
-                    try:
-                        resp = _retry_with_backoff(lambda: client.chat.completions.create(
-                            model=model_name,
-                            messages=[{
-                                "role": "system",
-                                "content": mcqa_system_prompt(len(valid_labels))
-                            }, {
-                                "role": "user",
-                                "content": prompt
-                            }],
-                            max_tokens=1024,
-                            logprobs=True,
-                            top_logprobs=20,
-                            **reasoning_options,
-                        ))
-                    except PermissionDeniedError as e:
-                        print("status_code:", getattr(e, "status_code", None))
-                        print("message:", str(e))
-                        print("body:", getattr(e, "body", None))
-                        raise
-
-                    ans = resp.choices[0].message.content.strip().upper()
-                    if ans in valid_labels:
-                        counts[label_chars.index(ans)] += 1
-                    else:
-                        counts[valid_indices] += 1.0 / len(valid_labels)
-                probs[i] = counts / counts.sum()
-        return probs
-
-    return get_probs
-
-
-def _build_deepseek_provider(
-    model_name: str,
-    label_chars: List[str],
-    use_logprobs: bool,
-    n_api_samples: int,
-    api: str = None,
-    raw_log_path: Optional[str] = None,
-) -> Callable[[List[str]], np.ndarray]:
-
-    """DeepSeek provider.
-
-    use_logprobs=True  — one API call per prompt using top_logprobs (fast, exact).
-    use_logprobs=False — n_api_samples calls per prompt using temperature sampling.
-
-    raw_log_path: if set, every raw API response (plus our interpretation of
-        it) is appended as one JSON line to this file -- see
-        _log_raw_response for the exact schema. In the use_logprobs=False
-        branch, every one of the n_api_samples calls per prompt gets its own
-        line (so the file grows with n_api_samples * n_prompts).
-    """
-
-    client = openai.OpenAI(api_key=api, base_url="https://api.deepseek.com")
-    n_classes = len(label_chars)
-
-    def get_probs(prompts: List[str]) -> np.ndarray:
-        probs = np.zeros((len(prompts), n_classes), dtype=np.float64)
-        for i, prompt in enumerate(prompts):
-            valid_labels, valid_mask, valid_indices = _prompt_label_info(
-                prompt, label_chars
-            )
-            if use_logprobs:
-                try:
-                    resp = _retry_with_backoff(lambda: client.chat.completions.create(
-                        model=model_name,
-                        messages=[
-                            {
-                                "role": "system",
-                                "content": mcqa_system_prompt(len(valid_labels))
-                            },
-                            {
-                                "role": "user",
-                                "content": prompt
-                            }],
-                        # Reasoning mode deliberately OFF here: with thinking
-                        # enabled, the model's first generated token is part of
-                        # a reasoning preamble, not the answer letter, so
-                        # content[0] (and even a scan for the first matching
-                        # label) becomes unreliable. Getting a clean one-letter
-                        # answer doesn't need reasoning anyway -- matches the
-                        # sampling branch below, which already disables it.
-                        extra_body={"thinking": {"type": "enabled"}},
-                        #max_tokens=1024 * 4,
-                        logprobs=True,
-                        top_logprobs=20,
-                        top_p=1.0
-                    ))
-                except PermissionDeniedError as e:
-                    print("status_code:", getattr(e, "status_code", None))
-                    print("message:", str(e))
-                    print("body:", getattr(e, "body", None))
-                    raise
-
-                content = resp.choices[0].logprobs.content if resp.choices[0].logprobs else None
-                local_probs = _first_label_probs(content, valid_labels)
-                probs[i] = _embed_prompt_probabilities(
-                    local_probs, valid_indices, n_classes
-                )
-
-                _log_raw_response(raw_log_path, {
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    "provider": "deepseek_iterative",
-                    "model_name": model_name,
-                    "prompt_index": i,
-                    "use_logprobs": True,
-                    "prompt": prompt,
-                    "valid_labels": valid_labels,
-                    "valid_class_mask": valid_mask.tolist(),
-                    "finish_reason": resp.choices[0].finish_reason,
-                    "reasoning_content_len": len(getattr(resp.choices[0].message, "reasoning_content", None) or ""),
-                    "message_content": resp.choices[0].message.content or "",
-                    "has_logprobs_content": content is not None,
-                    "n_logprob_entries": len(content) if content else 0,
-                    "resulting_probs": probs[i].tolist(),
-                    "raw_response": resp.model_dump() if hasattr(resp, "model_dump") else str(resp),
-                })
-            else:
-                counts = np.zeros(n_classes, dtype=np.float64)
-                for sample_idx in range(n_api_samples):
-                    try:
-                        resp = _retry_with_backoff(lambda: client.chat.completions.create(
-                            model=model_name,
-                            messages=[{
-                                "role": "system",
-                                "content": mcqa_system_prompt(len(valid_labels))
-                            }, {
-                                "role": "user",
-                                "content": prompt
-                            }],
-                            extra_body={"thinking": {"type": "enabled"}},
-                            #max_tokens=1024 * 4,
-                            logprobs=True,
-                            top_logprobs=20,
-                            #top_p = 1.0
-                            temperature=0.0 # As the temperature increases, tests are violated.
-                        ))
-                    except PermissionDeniedError as e:
-                        print("status_code:", getattr(e, "status_code", None))
-                        print("message:", str(e))
-                        print("body:", getattr(e, "body", None))
-                        raise
-                    ans = resp.choices[0].message.content.strip().upper()
-
-                    if ans in valid_labels:
-                        counts[label_chars.index(ans)] += 1
-                    else:
-                        counts[valid_indices] += 1.0 / len(valid_labels)
-
-                    _log_raw_response(raw_log_path, {
-                        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                        "provider": "deepseek_direct_sampling",
-                        "model_name": model_name,
-                        "prompt_index": i,
-                        "sample_index": sample_idx,
-                        "use_logprobs": False,
-                        "prompt": prompt,
-                        "valid_labels": valid_labels,
-                        "valid_class_mask": valid_mask.tolist(),
-                        "finish_reason": resp.choices[0].finish_reason,
-                        "message_content": resp.choices[0].message.content or "",
-                        "parsed_answer": ans,
-                        "matched_label": ans in valid_labels,
-                        "raw_response": resp.model_dump() if hasattr(resp, "model_dump") else str(resp),
-                    })
-                probs[i] = counts / counts.sum()
-        return probs
-
-    return get_probs
-
-
-
-
-
-# ---------------------------------------------------------------------------
 # Sampling Method Builders
 # ---------------------------------------------------------------------------
-
-# Hugging Face router (API) provider -- disabled; open-source models now run locally.
-#def _build_hf_martingale_sampling_provider(
-#    model_name: str,
-#    label_chars: List[str],
-#    api: str = None,
-#    raw_log_path: Optional[str] = None,
-#    temperature: float = 0.5,
-#    missing_probability: float = 1e-10,
-#    inference_provider = 'cheapest'
-#) -> Callable[[List[str]], Tuple[np.ndarray, np.ndarray]]:
-#    """Build a Hugging Face router scorer for the branching experiment.
-#
-#    Hugging Face exposes an OpenAI-compatible Chat Completions endpoint. The
-#    returned callable requests token log probabilities and returns both their
-#    per-class log scores and the corresponding normalized probabilities, with
-#    shapes ``(batch, C)``. The runner samples continuations locally from those
-#    probabilities, so the trajectory transition distribution is exactly the
-#    returned ``p_t``.
-#    """
-#    if len(label_chars) > 20:
-#        raise ValueError(
-#            "The Hugging Face OpenAI-compatible endpoint is queried with at "
-#            "most 20 top_logprobs, so no more than 20 classes are supported."
-#        )
-#
-#    client = openai.OpenAI(
-#        api_key=api,
-#        base_url="https://router.huggingface.co/v1",
-#    )
-#    n_classes = len(label_chars)
-#    routed_model_name = f"{model_name}:{inference_provider}"
-#
-#    def get_probs(prompts: List[str]) -> Tuple[np.ndarray, np.ndarray]:
-#        class_scores = np.zeros((len(prompts), n_classes), dtype=np.float64)
-#        probabilities = np.zeros_like(class_scores)
-#
-#        for prompt_index, prompt in enumerate(prompts):
-#            valid_labels, valid_mask, valid_indices = _prompt_label_info(
-#                prompt, label_chars
-#            )
-#            try:
-#                response = _retry_with_backoff(
-#                    lambda: client.chat.completions.create(
-#                        model=routed_model_name,
-#                        messages=[
-#                            {
-#                                "role": "system",
-#                                "content": mcqa_system_prompt(len(valid_labels)),
-#                            },
-#                            {"role": "user", "content": prompt},
-#                        ],
-#                        logprobs=True,
-#                        top_logprobs=20,
-#                        temperature=temperature,
-#                    )
-#                )
-#            except PermissionDeniedError as error:
-#                print("status_code:", getattr(error, "status_code", None))
-#                print("message:", str(error))
-#                print("body:", getattr(error, "body", None))
-#                raise
-#
-#            choice = response.choices[0]
-#            content = choice.logprobs.content if choice.logprobs else None
-#            local_scores, local_probs = _first_martingale_sampling_logits_and_probs(
-#                content,
-#                valid_labels,
-#                missing_probability=missing_probability,
-#            )
-#            scores_i = _embed_prompt_scores(
-#                local_scores, valid_indices, n_classes, missing_probability
-#            )
-#            probs_i = _embed_prompt_probabilities(
-#                local_probs, valid_indices, n_classes
-#            )
-#            class_scores[prompt_index] = scores_i
-#            probabilities[prompt_index] = probs_i
-#
-#            _log_raw_response(
-#                raw_log_path,
-#                {
-#                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-#                    "provider": "huggingface_martingale_sampling",
-#                    "model_name": model_name,
-#                    "routed_model_name": routed_model_name,
-#                    "prompt_index": prompt_index,
-#                    "prompt": prompt,
-#                    "valid_labels": valid_labels,
-#                    "valid_class_mask": valid_mask.tolist(),
-#                    "temperature": temperature,
-#                    "top_logprobs": 20,
-#                    "missing_probability": missing_probability,
-#                    "finish_reason": choice.finish_reason,
-#                    "message_content": choice.message.content or "",
-#                    "class_logprob_scores": scores_i.tolist(),
-#                    "resulting_probs": probs_i.tolist(),
-#                    "raw_response": response.model_dump()
-#                    if hasattr(response, "model_dump")
-#                    else str(response),
-#                },
-#            )
-#
-#        return class_scores, probabilities
-#
-#    get_probs.martingale_sampling_metadata = {
-#        "provider": "huggingface",
-#        "model_identifier": model_name,
-#        "routed_model_identifier": routed_model_name,
-#        "tokenizer_identifier": "Hugging Face server-side tokenizer (not exposed)",
-#        "tokenization_verified": False,
-#        "class_token_mapping": {
-#            str(index): label for index, label in enumerate(label_chars)
-#        },
-#        "score_type": (
-#            "Hugging Face router top_logprobs-derived class log scores; "
-#            "raw model logits are not exposed"
-#        ),
-#        "missing_class_probability_floor": float(missing_probability),
-#        "decoding_parameters": {
-#            "temperature": float(temperature),
-#            "logprobs": True,
-#            "top_logprobs": 20,
-#            "routing_policy": "cheapest",
-#        },
-#        "numpy_version": np.__version__,
-#        "openai_version": getattr(openai, "__version__", "unknown"),
-#    }
-#    return get_probs
 
 def _build_local_hf_martingale_sampling_provider(
     model_name, 
@@ -1544,16 +789,13 @@ def _build_openai_martingale_sampling_provider(
     missing_probability: float = 1e-10,
     missing_probability_factor: float = 10.0,
     prompt_rep: int = 1,
-    reasoning_effort: Optional[str] = None,
-    max_completion_tokens: int = 1,
 ) -> Callable[[List[str | RenderedPrompt]], Tuple[np.ndarray, np.ndarray]]:
     """Build the OpenAI scorer for the exact branching experiment.
 
     Inputs can be legacy user strings or RenderedPrompt messages with explicit
     labels. Only message assembly changes; probability extraction is shared.
 
-    Always score the first output position, even when the completion budget is
-    larger than one token. Extra generated text never becomes scoring context.
+    Each request generates one token; its position carries the class scores.
 
     The returned ``get_probs(prompts)`` callable returns a pair:
 
@@ -1576,18 +818,14 @@ def _build_openai_martingale_sampling_provider(
     returned class probabilities. Local residuals still weight every
     hypothetical continuation by its probability in the current vector.
     """
-    # Use five candidates for Luna (including dated snapshots), twenty otherwise.
-    is_luna = model_name.lower() == "gpt-6-luna" or model_name.lower().startswith("gpt-6-luna-")
-    top_logprobs = 5 if is_luna else 20
+    top_logprobs = 20
+    max_completion_tokens = 1
     if len(label_chars) > top_logprobs:
         raise ValueError(
             f"{model_name} sampling requests top_logprobs={top_logprobs}; "
             f"cannot score more than {top_logprobs} classes consistently."
         )
     prompt_rep = _validate_prompt_rep(prompt_rep)
-    reasoning_options = _openai_scoring_reasoning_options(reasoning_effort)
-    if type(max_completion_tokens) is not int or max_completion_tokens < 1:
-        raise ValueError("max_completion_tokens must be a positive integer.")
 
     client = openai.OpenAI(api_key=api)
     n_classes = len(label_chars)
@@ -1613,7 +851,6 @@ def _build_openai_martingale_sampling_provider(
                     top_logprobs=top_logprobs,
                     temperature=temperature,
                     max_completion_tokens=max_completion_tokens,
-                    **reasoning_options,
                 )
 
             class_scores[prompt_index], probabilities[prompt_index] = _score_api_sampling_request(
@@ -1661,7 +898,6 @@ def _build_openai_martingale_sampling_provider(
             "logprobs": True,
             "top_logprobs": top_logprobs,
             "max_completion_tokens": max_completion_tokens,
-            **reasoning_options,
         },
         "prompt_repetitions": prompt_rep,
         "repetition_aggregation": (

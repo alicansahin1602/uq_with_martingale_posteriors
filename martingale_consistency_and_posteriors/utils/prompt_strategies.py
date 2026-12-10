@@ -1,7 +1,6 @@
 """Configurable history and paragraph rendering, independent of model scoring."""
 
 from copy import deepcopy
-from dataclasses import replace
 import hashlib
 import json
 from collections.abc import Mapping
@@ -22,7 +21,6 @@ DEFAULT_CONFIG = {
     'probability_decimals': 6,
     'extra_system_paragraphs': [],
     'extra_user_paragraphs': {'before_history': [], 'after_history': []},
-    'params': {},
 }
 
 
@@ -123,10 +121,6 @@ def render_history(context, history_format, decimals):
 class ConfigurablePromptStrategy(PromptStrategy):
     """Compose a chosen history representation and independent literal paragraphs."""
 
-    def system_task_text(self):
-        """Opening sentence of the system prompt; None keeps the default one."""
-        return None
-
     def render(self, context):
         cfg = self.config
         if not context.base_user_prompt.endswith('\nAnswer:'):
@@ -147,7 +141,7 @@ class ConfigurablePromptStrategy(PromptStrategy):
         else:
             system = build_configurable_system_prompt(
                 context.valid_labels, cfg['history_format'], cfg['treatment'],
-                cfg['extra_system_paragraphs'], task_text=self.system_task_text(),
+                cfg['extra_system_paragraphs'],
             )
             history_text = render_history(context, cfg['history_format'], cfg['probability_decimals'])
         sections = [context.base_user_prompt[:-len('\nAnswer:')]]
@@ -158,50 +152,11 @@ class ConfigurablePromptStrategy(PromptStrategy):
         return RenderedPrompt(system, '\n\n'.join(sections) + '\nAnswer:', context.valid_labels)
 
 
-# First line of every dataset prompt used here (ARC, CSQA, GPQA, OBQA, SciQ, local MCQA).
-DATASET_TASK_LINE = 'Return the label of the correct answer for the question below.'
-
-
-@register_prompt_strategy('task_framed')
-class TaskFramedPromptStrategy(ConfigurablePromptStrategy):
-    """'configurable' with a different task: both task sentences are literal text.
-
-    params.system_task  replaces the opening sentence of the system prompt
-                        ("... Select the single best answer from the provided options.").
-    params.user_task    replaces the first line of the question (DATASET_TASK_LINE).
-
-    History block, paragraphs and response format are exactly those of 'configurable',
-    so a task_framed prompt differs from its configurable twin only in these two sentences.
-    """
-
-    def __init__(self, config):
-        super().__init__(config)
-        params = self.config['params']
-        if set(params) != {'system_task', 'user_task'}:
-            raise ValueError('task_framed needs params.system_task and params.user_task, nothing else.')
-        for name, text in params.items():
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError(f'params.{name} must be non-empty text.')
-        if self.config['treatment'] == 'current':
-            raise ValueError("task_framed needs treatment 'summary_neutral' or 'sampling_aware'.")
-
-    def system_task_text(self):
-        return self.config['params']['system_task']
-
-    def render(self, context):
-        question = context.base_user_prompt
-        if not question.startswith(DATASET_TASK_LINE + '\n'):
-            # e.g. RACE starts differently; refuse instead of silently keeping the old task.
-            raise ValueError(f'task_framed expects questions starting with "{DATASET_TASK_LINE}".')
-        question = self.config['params']['user_task'] + question[len(DATASET_TASK_LINE):]
-        return super().render(replace(context, base_user_prompt=question))
-
-
 def build_prompt_strategy(prompt_cfg=None):
     """Resolve defaults and reject typos/incompatible settings before inference.
 
-    No config selects exact legacy behavior. For custom classes, use the same
-    fields and put renderer-specific settings in ``params``.
+    No config selects exact legacy behavior. Custom classes registered with
+    ``register_prompt_strategy`` receive the same validated fields.
     """
     if prompt_cfg is not None and not isinstance(prompt_cfg, Mapping):
         raise ValueError('prompt_cfg must be a mapping.')
@@ -234,11 +189,6 @@ def build_prompt_strategy(prompt_cfg=None):
     cfg['extra_system_paragraphs'] = _paragraphs(cfg['extra_system_paragraphs'], 'extra_system_paragraphs')
     for name, value in cfg['extra_user_paragraphs'].items():
         cfg['extra_user_paragraphs'][name] = _paragraphs(value, name)
-    if not isinstance(cfg['params'], Mapping):
-        raise ValueError('params must be a mapping.')
-    cfg['params'] = dict(cfg['params'])
-    if cfg['strategy'] in ('legacy', 'configurable') and cfg['params']:
-        raise ValueError('Built-in strategies do not accept extra params.')
     if cfg['treatment'] == 'current' and cfg['history_format'] != 'labels':
         raise ValueError('The current history explanation supports labels only.')
     if cfg['strategy'] == 'legacy' and cfg != DEFAULT_CONFIG:

@@ -43,7 +43,6 @@ class GPQADatasetTests(unittest.TestCase):
         self.assertEqual(dataset.n_labels, 4)
         self.assertEqual(dataset.label_chars, list('ABCD'))
         self.assertEqual(list(dataset.get_data_indices()), list(range(32)))
-        self.assertEqual(len(dataset.get_input_text()), 32)
         self.assertEqual(dataset.get_true_labels(), [dataset[i]['label'] for i in range(32)])
         for i in range(len(dataset)):
             item = dataset[i]
@@ -70,16 +69,13 @@ class GPQADatasetTests(unittest.TestCase):
             self.assertEqual(first[i], first[i])
         self.assertTrue(any(first[i] != different_seed[i] for i in range(32)))
 
-    def test_defaults_subset_and_collation(self):
+    def test_defaults_and_subset(self):
         cfg = {}
         with patch(LOADER, return_value=synthetic_rows(3)) as loader:
             dataset = GPQADataset(dataset_cfg=cfg, subset_size=100)
         loader.assert_called_once_with('Idavidrein/gpqa', name='gpqa_main', split='train')
         self.assertEqual(cfg, {})
         self.assertEqual(len(dataset), 3)
-        batch = dataset.get_collate_fn()([dataset[0], dataset[1]])
-        self.assertEqual(batch['prompts'], [dataset[0]['prompt'], dataset[1]['prompt']])
-        self.assertEqual(batch['labels'].tolist(), [dataset[0]['label'], dataset[1]['label']])
 
     def test_invalid_input_fails_before_provider_calls(self):
         for kwargs in ({'shuffle_seed': -1}, {'subset_size': -1}):
@@ -100,12 +96,12 @@ class GPQADatasetTests(unittest.TestCase):
                 self.assertEqual(set(cfg.data), {'test'})
                 self.assertEqual(cfg.process_preds.npz_file, 'gpqa.npz')
                 with patch(LOADER, return_value=synthetic_rows(2)) as loader:
-                    dataset = DATASETS.build(cfg.data.test, default_args={'tokenizer': None})
+                    dataset = DATASETS.build(cfg.data.test)
                 self.assertIsInstance(dataset, GPQADataset)
                 loader.assert_called_once_with('Idavidrein/gpqa', name='gpqa_main', split='train')
                 cfg.merge_from_dict({'data.test.dataset_cfg.name': 'gpqa_diamond'})
                 with patch(LOADER, return_value=synthetic_rows(2)) as loader:
-                    DATASETS.build(cfg.data.test, default_args={'tokenizer': None})
+                    DATASETS.build(cfg.data.test)
                 self.assertEqual(loader.call_args.kwargs['name'], 'gpqa_diamond')
 
     def test_adapter_feeds_existing_branching_runner(self):

@@ -1,10 +1,8 @@
 from copy import deepcopy
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
-import peft
 import torch
 import transformers
-from peft import get_peft_model
 from transformers import PreTrainedModel, PreTrainedTokenizer
 
 from ..utils import Device, setup_logger
@@ -15,19 +13,11 @@ def get_model_and_tokenizer(
         model_cfg: Dict[str, Any],
         tokenizer_cfg: Dict[str, Any],
         special_tokens: Dict[str, str],
-        use_peft: bool = False,
-        peft_cfg: Optional[Dict[str, Any]] = None,
-        peft_path: Optional[str] = None,
         device: Device = 'cuda:0') -> Tuple[PreTrainedModel, PreTrainedTokenizer]:
-    """Load an HF causal LM + tokenizer, optionally wrapping with a PEFT adapter.
-
-    If ``peft_path`` is set, an existing adapter is loaded; otherwise a fresh
-    PEFT module is attached when ``use_peft`` is true.
-    """
+    """Load a local Hugging Face causal LM and its tokenizer (api_model.provider: huggingface)."""
     logger = setup_logger('ib-edl')
     model_cfg = deepcopy(model_cfg)
     tokenizer_cfg = deepcopy(tokenizer_cfg)
-    peft_cfg = deepcopy(peft_cfg)
 
     torch.backends.cuda.enable_flash_sdp(False)
     torch.backends.cuda.enable_mem_efficient_sdp(False)
@@ -40,22 +30,6 @@ def get_model_and_tokenizer(
     if model_torch_dtype is not None and model_torch_dtype != 'auto':
         model_cfg.update({'torch_dtype': getattr(torch, model_cfg['torch_dtype'])})
     model = model_cls.from_pretrained(model_name_or_path, **model_cfg)
-
-    if peft_path is not None:
-        # if lora weights are available
-        logger.info(
-            'get_model_and_tokenizer: peft_path is not None. So use_peft does not take effect. '
-            'PEFT parameters will be loaded.')
-        logger.info(f'Loading peft parameters from {peft_path}')
-        model = peft.PeftModel.from_pretrained(model, peft_path, is_trainable=True)
-    else:
-        if peft_cfg is not None and use_peft:
-            logger.info('Setting up PEFT.')
-            peft_cls_name = peft_cfg.pop('type')
-            peft_cls = getattr(peft, peft_cls_name)
-            peft_cfg_object: peft.PeftConfig = peft_cls(**peft_cfg)
-            model = get_peft_model(model, peft_cfg_object)
-
     model.to(device)
 
     tokenizer_cls = getattr(transformers, tokenizer_cfg.pop('type'))

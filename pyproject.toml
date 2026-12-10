@@ -13,36 +13,22 @@ requires-python = ">=3.10"
 #   pip install torch --index-url https://download.pytorch.org/whl/cu121
 # then run `pip install -e .` — pip will skip torch since it is already satisfied.
 dependencies = [
-    # --- core ML ---
+    # --- models ---
     "torch>=2.1.0",
-    "transformers>=4.40.0",   # 4.40+ required for Qwen2 support
-    "peft>=0.10.0",
-    "accelerate>=0.27.0",     # required by transformers/peft for training
-    # --- data ---
-    "datasets>=2.18.0",       # HuggingFace datasets (ai2_arc, commonsense_qa, …)
-    # --- config & logging ---
-    "mmengine>=0.10.3",
-    "wandb>=0.16.0",
-    # --- metrics ---
-    "torchmetrics>=1.3.0",
-    "scikit-learn>=1.4.0",
-    # --- numerics ---
+    "transformers>=4.40.0",   # 4.40+ required for Qwen2 support (local model)
+    "openai>=1.0.0",          # OpenAI and DeepSeek (OpenAI-compatible) APIs
+    "python-dotenv>=1.0.0",   # reads API keys from .env
+    # --- data & config ---
+    "datasets>=2.18.0",       # HuggingFace datasets (ai2_arc, commonsense_qa, gpqa)
+    "mmengine>=0.10.3",       # config files and the dataset registry
+    # --- analysis (tools/martingale_analysis.ipynb) ---
     "numpy>=1.24.0",
-    "scipy>=1.12.0",
     "pandas>=2.0.0",
-    "openpyxl>=3.1.0",        # Excel (.xlsx) read/write engine for pandas
-    "statsmodels>=0.14.0",    # Kalman filter / state-space (local-level) models
-    # --- UQ methods ---
-    "bayesian-lora>=0.0.6",   # Laplace LoRA (Yang et al., ICLR 2024)
-    "ptflops>=0.7.0",         # FLOPs estimation
-    # --- API providers ---
-    "openai>=1.0.0",
-    "anthropic>=0.20.0",
-    "google-genai>=1.0.0",
-    "python-dotenv>=1.0.0",
-    # --- retrieval ---
-    "sentence-transformers>=3.0.0",
-    "faiss-cpu>=1.7.0",
+    "jinja2>=3.1.2",          # pandas table styling and LaTeX export
+    "matplotlib>=3.7.0",
+    "scipy>=1.12.0",
+    "statsmodels>=0.14.0",    # clustered regression
+    "openpyxl>=3.1.0",        # Excel export in tools/loggin_parser.ipynb
 ]
 
 [project.optional-dependencies]

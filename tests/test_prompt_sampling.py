@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import logging
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,11 +10,11 @@ from unittest.mock import patch
 import numpy as np
 
 from martingale_consistency_and_posteriors.utils.martingale_helpers import (
-    run_martingale_sampling_check, run_martingale_check, save_martingale_sampling_results,
+    run_martingale_sampling_check, save_martingale_sampling_results,
 )
 from martingale_consistency_and_posteriors.utils.prompt_types import HistoryState, PromptContext, RenderedPrompt
 from martingale_consistency_and_posteriors.utils.prompt_strategies import build_prompt_strategy
-from tools.preview_prompt_strategies import preview_configs
+from tests.test_prompt_strategies import all_prompt_configs
 from tools import martingale_property as runner
 
 CUSTOM_PARAGRAPHS = '''prompt_cfg:
@@ -79,7 +78,7 @@ class PromptSamplingTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(data).hexdigest(), expected, name)
 
     def test_all_strategies_branch_history_and_cached_continuation(self):
-        for name, config in preview_configs().items():
+        for name, config in all_prompt_configs().items():
             with self.subTest(name=name):
                 strategy = build_prompt_strategy(config)
                 requests = []
@@ -141,35 +140,14 @@ class PromptSamplingTests(unittest.TestCase):
                 np.testing.assert_array_equal(saved['system_prompt_history'], result['system_prompt_history'])
                 np.testing.assert_array_equal(saved['prompt_history'], result['prompt_history'])
 
-    def test_iterative_legacy_still_accepts_strings(self):
-        calls = []
-        def provider(prompts):
-            self.assertTrue(all(isinstance(p, str) for p in prompts))
-            calls.extend(prompts)
-            return deterministic_provider(prompts)[1]
-        result = run_martingale_check(provider, 4, OneQuestion(), 4, 1, 1,
-                                      np.random.default_rng(42), logging.getLogger('test'), list('ABCD'), J=2)
-        self.assertEqual(result['distributions'].shape, (1, 2, 5, 4))
-        self.assertIn('Your prior answers in previous steps', calls[-1])
-
-    def test_cli_rejects_new_iterative_before_loading(self):
-        root = Path(__file__).resolve().parents[1]
-        args = ['runner', '--config', str(root / 'configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml'),
-                '--work-dir', '/tmp/unused-prompt-test', '--mode', 'iterative',
-                '--prompt-config', str(root / 'configs/prompts/counts_mean_probs.yaml')]
-        with patch('sys.argv', args), patch.object(runner.DATASETS, 'build') as load:
-            with self.assertRaisesRegex(ValueError, 'require --mode sampling'):
-                runner.main()
-            load.assert_not_called()
-
     def test_cli_protects_existing_sampling_before_loading(self):
         root = Path(__file__).resolve().parents[1]
         config = str(root / 'configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml')
         with tempfile.TemporaryDirectory() as directory:
-            destination = Path(runner._build_work_dir(directory, config, 'sampling'))
+            destination = Path(runner._build_work_dir(directory, config))
             destination.mkdir(parents=True)
             np.savez(destination / 'martingale_sampling_results.npz', sentinel=np.array([42]))
-            args = ['runner', '--config', config, '--work-dir', directory, '--mode', 'sampling']
+            args = ['runner', '--config', config, '--work-dir', directory]
             for prompt_args in ([], ['--prompt-config', str(root / 'configs/prompts/counts_mean_probs.yaml')]):
                 with self.subTest(prompt_args=prompt_args):
                     with patch('sys.argv', args + prompt_args), patch.object(runner.DATASETS, 'build') as load:
@@ -185,7 +163,7 @@ class PromptSamplingTests(unittest.TestCase):
             prompt_config = Path(directory) / 'custom_paragraphs.yaml'      # extra paragraphs in all three positions
             prompt_config.write_text(CUSTOM_PARAGRAPHS)
             args = ['runner', '--config', str(root / 'configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml'),
-                    '--work-dir', directory, '--mode', 'sampling', '--K', '5', '--J', '1', '--n-samples', '1',
+                    '--work-dir', directory, '--K', '5', '--J', '1', '--n-samples', '1',
                     '--prompt-config', str(prompt_config)]
             with patch('sys.argv', args), patch.object(runner, '_build_openai_martingale_sampling_provider',
                                                        return_value=deterministic_provider):

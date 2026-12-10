@@ -12,7 +12,7 @@ import torch
 
 from martingale_consistency_and_posteriors.utils import model_calls as providers
 from martingale_consistency_and_posteriors.utils.prompt_types import RenderedPrompt
-from tools.preview_prompt_strategies import BASE_PROMPT, five_step_preview, preview_configs
+from tests.test_prompt_strategies import BASE_PROMPT, all_prompt_configs, five_step_preview
 
 
 def api_response():
@@ -70,7 +70,7 @@ class PromptProviderTests(unittest.TestCase):
                     get_probs = factory('mock-model', list('ABCDE'), api='unused', raw_log_path=path)
                     legacy_scores, legacy_probs = get_probs([BASE_PROMPT])
                     self.assertEqual(legacy_probs[0, 4], 0)
-                    for config in preview_configs().values():
+                    for config in all_prompt_configs().values():
                         for step in five_step_preview(config)['steps']:
                             system, user = [m['content'] for m in step['messages']]
                             request = RenderedPrompt(system, user + '\nE) Not an answer choice', tuple('ABCD'))
@@ -94,7 +94,7 @@ class PromptProviderTests(unittest.TestCase):
             get_probs = providers._build_local_hf_martingale_sampling_provider(
                 'tiny', TinyModel(), tokenizer, list('ABCDE'), raw_log_path=path)
             scores_old, probs_old = get_probs([BASE_PROMPT])
-            for config in preview_configs().values():
+            for config in all_prompt_configs().values():
                 requests = [RenderedPrompt(step['messages'][0]['content'], step['messages'][1]['content'], tuple('ABCD'))
                             for step in five_step_preview(config)['steps']]
                 scores, probs = get_probs(requests)

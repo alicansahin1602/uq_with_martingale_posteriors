@@ -1,12 +1,10 @@
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
 from datasets import load_dataset
-from transformers import PreTrainedTokenizer
 
 from .builder import DATASETS
 from .classification import ClassificationDataset
-from .dataset_utils import qa_dataset_collate_fn
 
 
 _ANSWER_COLUMNS = (
@@ -62,10 +60,7 @@ class GPQADataset(ClassificationDataset):
     def __init__(
         self,
         dataset_cfg: Dict[str, Any],
-        tokenizer: Optional[PreTrainedTokenizer] = None,
-        add_space: bool = True,
         subset_size: Optional[int] = None,
-        noisy_level: Optional[float] = None,
         shuffle_seed: int = 42,
     ) -> None:
         if shuffle_seed < 0:
@@ -93,15 +88,7 @@ class GPQADataset(ClassificationDataset):
             remove_columns=data_set.column_names,
             desc='Preparing GPQA choices',
         )
-        super().__init__(
-            data_set,
-            tokenizer,
-            n_labels=4,
-            preamble=self.preamble,
-            add_space=add_space,
-            numerical=False,
-            noisy_level=noisy_level,
-        )
+        super().__init__(data_set, n_labels=4, preamble=self.preamble)
 
     def _format_prompt(self, sample: Dict[str, Any]) -> str:
         choices = '\n'.join(
@@ -112,19 +99,10 @@ class GPQADataset(ClassificationDataset):
 
     def __getitem__(self, index: int) -> Dict[str, Any]:
         sample = self.dataset[index]
-        label = int(sample['label'])
-        if self.label_ptb is not None:
-            label = self.label_ptb.process_label(index, label)
-        return {'prompt': self._format_prompt(sample), 'label': label}
-
-    def get_collate_fn(self) -> Callable:
-        return qa_dataset_collate_fn
+        return {'prompt': self._format_prompt(sample), 'label': int(sample['label'])}
 
     def get_data_indices(self):
         return self.dataset['row_id']
-
-    def get_input_text(self):
-        return self.dataset['question']
 
     def get_true_labels(self):
         return list(self.dataset['label'])

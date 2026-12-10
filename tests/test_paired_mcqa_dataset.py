@@ -1,6 +1,5 @@
 """Check the ambiguous MCQA set, missing gold labels, and unchanged inference."""
 
-import io
 import json
 from pathlib import Path
 import tempfile
@@ -12,11 +11,11 @@ from mmengine import Config
 
 from martingale_consistency_and_posteriors.datasets import DATASETS, LocalMCQADataset
 from martingale_consistency_and_posteriors.utils.martingale_helpers import (
-    compute_martingale_metrics, compute_martingale_sampling_metrics,
+    compute_martingale_metrics,
     run_martingale_sampling_check,
 )
 from martingale_consistency_and_posteriors.utils.prompt_strategies import build_prompt_strategy
-from tools.preview_prompt_strategies import preview_configs
+from tests.test_prompt_strategies import all_prompt_configs
 from tools import martingale_property as runner
 
 
@@ -50,7 +49,6 @@ class AmbiguousMCQATests(unittest.TestCase):
         ambiguous = build()
         self.assertEqual(ambiguous.get_true_labels(), [-1] * N_QUESTIONS)
         self.assertEqual(list(ambiguous.get_data_indices()), list(range(N_QUESTIONS)))
-        self.assertEqual([build(noisy_level=1)[i]['label'] for i in range(N_QUESTIONS)], [-1] * N_QUESTIONS)
         for item in ambiguous:
             self.assertTrue(item['prompt'].endswith('\nAnswer:'))
             for private_field in ('pair_id', 'answer_key', 'design_note', 'plausible_answer_keys'):
@@ -66,12 +64,12 @@ class AmbiguousMCQATests(unittest.TestCase):
         for model in ('gpt4o_mini', 'deepseek_v4_pro', 'qwen2_7b'):
             name = f'ambiguous_mcqa_{model}'
             config = Config.fromfile(str(ROOT / f'configs/{name}/{name}.yaml'))
-            dataset = DATASETS.build(config.data.test, default_args={'tokenizer': None})
+            dataset = DATASETS.build(config.data.test)
             self.assertEqual(len(dataset), N_QUESTIONS)
             self.assertEqual(dataset.label_chars, list('ABCD'))
 
     def test_every_prompt_configuration(self):
-        for name, config in preview_configs().items():
+        for name, config in all_prompt_configs().items():
             with self.subTest(prompt=name):
                 result = run_martingale_sampling_check(
                     mock_probs, 4, build(), np.random.default_rng(60),
@@ -80,7 +78,7 @@ class AmbiguousMCQATests(unittest.TestCase):
                 )
                 self.assertEqual(result['probs'].shape, (5, 1, 3, 4))
                 np.testing.assert_allclose(result['residuals'], 0, atol=1e-15)
-                metrics = compute_martingale_sampling_metrics(result)
+                metrics = compute_martingale_metrics(result['probs'][:, 0], result['true_labels'])
                 self.assertTrue(np.isnan(metrics['accuracy_at_p0']))
 
     def test_accuracy_excludes_missing_labels_without_discarding_trajectories(self):
@@ -97,14 +95,15 @@ class AmbiguousMCQATests(unittest.TestCase):
         config = ROOT / 'configs/ambiguous_mcqa_gpt4o_mini/ambiguous_mcqa_gpt4o_mini.yaml'
         with tempfile.TemporaryDirectory() as directory:
             args = ['runner', '--config', str(config), '--work-dir', directory,
-                    '--mode', 'sampling', '--n-samples', '5', '--K', '3', '--seed', '60',
+                    '--n-samples', '5', '--K', '3', '--seed', '60',
                     '--prompt-config', str(ROOT / 'configs/prompts/counts_mean_probs.yaml')]
-            output = io.StringIO()
-            with patch('sys.argv', args), patch('sys.stdout', output), \
-                    patch.object(runner, 'setup_logger', return_value=MagicMock()), \
+            logger = MagicMock()
+            with patch('sys.argv', args), \
+                    patch.object(runner, 'setup_logger', return_value=logger), \
                     patch.object(runner, '_build_openai_martingale_sampling_provider', return_value=mock_probs):
                 runner.main()
-            self.assertIn('N/A (no unique ground-truth answers)', output.getvalue())
+            logged = '\n'.join(str(call.args[0]) for call in logger.info.call_args_list)
+            self.assertIn('N/A (no unique ground-truth answers)', logged)
             paths = list(Path(directory).rglob('martingale_sampling_results.npz'))
             self.assertEqual(len(paths), 1)
             with np.load(paths[0], allow_pickle=True) as result:
