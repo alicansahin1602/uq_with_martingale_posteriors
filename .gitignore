@@ -246,12 +246,5 @@ tools/*
 !tools/martingale_property.py
 
 # Local tests and generated output
-!/tests/
-/tests/*
-!/tests/test_gpqa_dataset.py
-!/tests/test_local_mcqa_dataset.py
-!/tests/test_prompt_strategies.py
-!/tests/test_prompt_sampling.py
-!/tests/test_prompt_providers.py
-!/tests/test_paired_mcqa_dataset.py
+/tests/
 /output/
